@@ -114,7 +114,9 @@ final class CelestiAppModel: ObservableObject {
 
     private let registrationService = RegistrationService()
     private let channelLibraryService = ChannelLibraryService()
-    private let commandStream = CommandStreamClient()
+    let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
+    private lazy var commandStream = CommandStreamClient(credentials: credentials)
+    @Published var deviceControlsPresented = false
     private var registrationTask: Task<Void, Never>?
     private var activeChannelGroupSummary: CelestiChannelGroupSummary?
     private var activeChannelGroupPage = 0
@@ -458,6 +460,7 @@ final class CelestiAppModel: ObservableObject {
                         self.channelViewingRuntime?.registrationBecameAvailable()
                         await self.refreshChannelGroups()
                         log.log("Device registered! Starting command stream")
+                        await self.collectCredentialSuccessor()
                         self.startCommandStream()
                         return
                     }
@@ -467,6 +470,26 @@ final class CelestiAppModel: ObservableObject {
 
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
+        }
+    }
+
+    /// After pairing, the stream reconnects so that it carries the credential.
+    func reconnectCommandStream() {
+        commandStream.disconnect()
+        startCommandStream()
+    }
+
+    /// Collects a successor credential when there is one: after the owner changed its permissions, or near expiry.
+    private func collectCredentialSuccessor() async {
+        guard let credential = credentials.load() else { return }
+        do {
+            switch try await DevicePairingAPI().rotate(credential) {
+            case .rotated(let successor): try credentials.save(successor)
+            case .revoked: credentials.clear()
+            case .unchanged: break
+            }
+        } catch {
+            log.error("Could not check the device credential for a successor")
         }
     }
 
@@ -728,7 +751,12 @@ private let sseLog = Logger(subsystem: "com.gaulatti.celesti", category: "SSE")
 
 private final class CommandStreamClient {
     private let baseURL = CelestiAPIConfiguration.endpoint("sse/events")
+    private let credentials: any DeviceCredentialStoring
     private var streamTask: Task<Void, Never>?
+
+    init(credentials: any DeviceCredentialStoring) {
+        self.credentials = credentials
+    }
 
     func connect(deviceId: String, onCommand: @escaping (CelestiCommand) -> Void) {
         guard streamTask == nil else {
@@ -744,15 +772,13 @@ private final class CommandStreamClient {
 
             while !Task.isCancelled {
                 do {
-                    let url = baseURL.appending(queryItems: [URLQueryItem(name: "device_code", value: deviceId)])
-                    var request = URLRequest(url: url)
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-                    request.setValue("keep-alive", forHTTPHeaderField: "Connection")
-                    request.setValue(deviceId, forHTTPHeaderField: "X-Device-ID")
+                    let request = CommandStreamAuthorization.request(endpoint: baseURL, deviceCode: deviceId, store: credentials)
 
-                    sseLog.log("Connecting to \(url.absoluteString, privacy: .public)")
+                    sseLog.log("Connecting to \(request.url?.absoluteString ?? "", privacy: .public)")
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    if let status = (response as? HTTPURLResponse)?.statusCode {
+                        CommandStreamAuthorization.handle(status: status, of: request, store: credentials)
+                    }
                     guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
                         sseLog.error("SSE connection failed, status: \((response as? HTTPURLResponse)?.statusCode ?? -1, privacy: .public)")
                         throw URLError(.badServerResponse)
@@ -2315,16 +2341,6 @@ final class DeviceIdentityStore {
             defaults.set(generated, forKey: key)
             self.deviceId = generated
         }
-    }
-}
-
-extension URL {
-    fileprivate func appending(queryItems: [URLQueryItem]) -> URL {
-        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false) else {
-            return self
-        }
-        components.queryItems = (components.queryItems ?? []) + queryItems
-        return components.url ?? self
     }
 }
 

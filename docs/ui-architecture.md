@@ -174,6 +174,13 @@ and event metadata is limited to Mattone's typed keys, converted by `TelemetryPr
 event outside the DTO is rejected as a whole with HTTP 400, which had left Mattone with no playback
 telemetry from tvOS.
 
+## Device controls and credential
+
+`DeviceCredential.swift` (pairing, keychain, rotation, the command stream's request) and `DeviceControl.swift` (state,
+actions, view model) are in the tested package; `DeviceControlView.swift` is the screen, native focusable lists reached
+from the home screen's user menu. Controls act only through Mattone and then read `GET /devices/whoami` back; the
+screen keeps no state of its own. See [`device-control-capabilities.md`](device-control-capabilities.md).
+
 ## Channel viewing history
 
 `ChannelViewingHistoryController` owns each active channel's attribution. The
