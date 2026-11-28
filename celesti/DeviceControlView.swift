@@ -60,7 +60,6 @@ struct DeviceControlView: View {
                 Text(code).font(.system(size: 76, weight: .bold, design: .monospaced))
                 if let notice = pairing.notice { Text(notice).foregroundStyle(.secondary) }
                 Button("I entered the code") { Task { await pairing.claim() } }
-                    .disabled(pairing.claimsLeft == 0)
                 Button("Get a new code") { Task { await pairing.begin() } }
             case .paired:
                 Text("This TV is paired.")

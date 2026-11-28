@@ -28,8 +28,19 @@ nonisolated enum DeviceCredentialStoreError: Error, Equatable {
     case keychain(OSStatus)
 }
 
+/// The two keychain writes the store makes, so tests can make them fail.
+nonisolated struct KeychainWrites: Sendable {
+    var update: @Sendable (CFDictionary, CFDictionary) -> OSStatus = { SecItemUpdate($0, $1) }
+    var add: @Sendable (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }
+}
+
 nonisolated struct KeychainDeviceCredentialStore: DeviceCredentialStoring {
     private let service = "com.gaulatti.celesti.device-credential"
+    private let writes: KeychainWrites
+
+    init(writes: KeychainWrites = KeychainWrites()) {
+        self.writes = writes
+    }
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
@@ -47,12 +58,16 @@ nonisolated struct KeychainDeviceCredentialStore: DeviceCredentialStoring {
     }
 
     func save(_ credential: DeviceCredential) throws {
-        let data = try JSONEncoder().encode(credential)
-        SecItemDelete(query as CFDictionary)
-        var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(item as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: try JSONEncoder().encode(credential),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        // Written over the old item, never deleted first: after a rotation the old token is already refused, and a
+        // failed write must not leave the TV with neither.
+        var status = writes.update(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = writes.add(query.merging(attributes) { _, new in new } as CFDictionary)
+        }
         guard status == errSecSuccess else { throw DeviceCredentialStoreError.keychain(status) }
     }
 
@@ -141,6 +156,8 @@ nonisolated struct DevicePairingAPI: Sendable {
         case 200, 201: return .rotated(try JSONDecoder().decode(DeviceCredential.self, from: data))
         case 409, 501: return .unchanged
         case 401: return .revoked
+        // Rotating needs playback: a credential the owner narrowed below it cannot collect anything.
+        case 403: throw DeviceControlError.rejected("Allow “playback” for this TV in Celesti on the web, under Devices.")
         default: throw DeviceControlError.unavailable
         }
     }
@@ -157,6 +174,26 @@ nonisolated struct DevicePairingAPI: Sendable {
     }
 }
 
+/// Mattone counts claims per device over a sliding ten minutes, whatever code is on screen, so the count outlives
+/// each code and each visit to the screen.
+@MainActor
+final class ClaimWindow {
+    static let shared = ClaimWindow()
+    static let limit = 5
+    static let seconds: TimeInterval = 600
+
+    private var claims: [Date] = []
+
+    func left(at now: Date) -> Int {
+        claims.removeAll { now.timeIntervalSince($0) >= Self.seconds }
+        return max(0, Self.limit - claims.count)
+    }
+
+    func record(at now: Date) {
+        claims.append(now)
+    }
+}
+
 /// Pairing as the screen sees it. Mattone allows five claims per device in ten minutes, so the TV does not poll
 /// freely: it looks a few times on its own and when the viewer says the code was entered.
 @MainActor
@@ -168,12 +205,10 @@ final class DevicePairingModel: ObservableObject {
         case failed(String)
     }
 
-    static let claimLimit = 5
     /// Seconds after the code appears; one claim is left for the viewer's own press.
     static let automaticClaimDelays: [Double] = [45, 150, 300, 540]
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var claimsLeft = claimLimit
     @Published private(set) var notice: String?
 
     private let deviceCode: String
@@ -181,6 +216,8 @@ final class DevicePairingModel: ObservableObject {
     private let store: any DeviceCredentialStoring
     private let sleep: @Sendable (Double) async throws -> Void
     private let makeSecrets: @Sendable () -> PairingSecrets
+    private let window: ClaimWindow
+    private let now: () -> Date
     private var secrets: PairingSecrets?
     private var watcher: Task<Void, Never>?
     var onPaired: () -> Void = {}
@@ -190,13 +227,17 @@ final class DevicePairingModel: ObservableObject {
         api: DevicePairingAPI = DevicePairingAPI(),
         store: any DeviceCredentialStoring,
         sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        makeSecrets: @escaping @Sendable () -> PairingSecrets = { PairingSecrets.generate() }
+        makeSecrets: @escaping @Sendable () -> PairingSecrets = { PairingSecrets.generate() },
+        window: ClaimWindow? = nil,
+        now: @escaping () -> Date = { Date() }
     ) {
         self.deviceCode = deviceCode
         self.api = api
         self.store = store
         self.sleep = sleep
         self.makeSecrets = makeSecrets
+        self.window = window ?? .shared
+        self.now = now
     }
 
     func begin() async {
@@ -210,7 +251,6 @@ final class DevicePairingModel: ObservableObject {
             return
         }
         self.secrets = secrets
-        claimsLeft = Self.claimLimit
         phase = .showing(code: secrets.code)
         watcher = Task { [weak self] in
             var elapsed = 0.0
@@ -218,16 +258,21 @@ final class DevicePairingModel: ObservableObject {
                 guard let self else { return }
                 do { try await self.sleep(delay - elapsed) } catch { return }
                 elapsed = delay
-                // The viewer's press keeps the last claim.
-                guard !Task.isCancelled, self.claimsLeft > 1 else { return }
+                guard !Task.isCancelled else { return }
+                // The viewer's press keeps one claim of the window; a later turn may find room again.
+                guard self.window.left(at: self.now()) > 1 else { continue }
                 await self.claim()
             }
         }
     }
 
     func claim() async {
-        guard let secrets, case .showing = phase, claimsLeft > 0 else { return }
-        claimsLeft -= 1
+        guard let secrets, case .showing = phase else { return }
+        guard window.left(at: now()) > 0 else {
+            notice = "Too many tries. Wait a few minutes and press again."
+            return
+        }
+        window.record(at: now())
         do {
             switch try await api.claim(deviceCode: deviceCode, secrets: secrets) {
             case .claimed(let credential):
@@ -243,8 +288,8 @@ final class DevicePairingModel: ObservableObject {
                 self.secrets = nil
                 phase = .failed("This code has expired. Get a new one.")
             case .rateLimited:
-                claimsLeft = 0
-                notice = "Too many tries. Wait a few minutes, then get a new code."
+                // A refused claim does not count at Mattone: the code stays, and a later try can still collect it.
+                notice = "Too many tries. Wait a few minutes and press again."
             }
         } catch {
             notice = DeviceControlError.message(for: error)

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import AtlantideResilience
 
@@ -65,14 +66,18 @@ private let quadState = """
 private func pairingModel(
     _ server: FakeMattone,
     store: MemoryStore,
-    sleep: @escaping @Sendable (Double) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }
+    sleep: @escaping @Sendable (Double) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) },
+    window: ClaimWindow? = nil,
+    now: @escaping () -> Date = { Date(timeIntervalSince1970: 1000) }
 ) -> DevicePairingModel {
     DevicePairingModel(
         deviceCode: "TV",
         api: DevicePairingAPI(baseURL: base.appendingPathComponent("devices"), client: server),
         store: store,
         sleep: sleep,
-        makeSecrets: { PairingSecrets(code: "ABCD2345", pollSecret: "secret") }
+        makeSecrets: { PairingSecrets(code: "ABCD2345", pollSecret: "secret") },
+        window: window ?? ClaimWindow(),
+        now: now
     )
 }
 
@@ -96,7 +101,6 @@ private func pairingModel(
     #expect(!start.values.contains { ($0 as? String) == "ABCD2345" || ($0 as? String) == "secret" })
 
     await model.claim()
-    #expect(model.claimsLeft == 4)
     #expect(model.notice?.contains("Not approved") == true)
     #expect(store.load() == nil)
 
@@ -114,13 +118,86 @@ private func pairingModel(
     ])
     let model = pairingModel(server, store: MemoryStore(), sleep: { _ in })
     await model.begin()
-    for _ in 0..<500 where model.claimsLeft > 1 { try await Task.sleep(for: .milliseconds(2)) }
+    for _ in 0..<500 where await server.sent("POST", "/devices/pairing/claim").count < 4 {
+        try await Task.sleep(for: .milliseconds(2))
+    }
     try await Task.sleep(for: .milliseconds(20))
     #expect(await server.sent("POST", "/devices/pairing/claim").count == 4)
     await model.claim()
     await model.claim()
-    #expect(await server.sent("POST", "/devices/pairing/claim").count == DevicePairingModel.claimLimit)
-    #expect(model.claimsLeft == 0)
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == ClaimWindow.limit)
+    #expect(model.notice == "Too many tries. Wait a few minutes and press again.")
+    #expect(model.phase == .showing(code: "ABCD2345"))
+}
+
+@Test @MainActor func theClaimWindowOutlivesACodeAndSlides() async {
+    let server = FakeMattone([
+        "POST /devices/pairing": [ok("{}", 202)],
+        "POST /devices/pairing/claim": [ok("{}", 425)],
+    ])
+    let window = ClaimWindow()
+    final class Clock { var time = Date(timeIntervalSince1970: 0) }
+    let clock = Clock()
+    let first = pairingModel(server, store: MemoryStore(), window: window, now: { clock.time })
+    await first.begin()
+    for second in [0.0, 100, 200, 300, 400] {
+        clock.time = Date(timeIntervalSince1970: second)
+        await first.claim()
+    }
+    // A new code, on a new visit to the screen: the same device, so the same window.
+    let second = pairingModel(server, store: MemoryStore(), window: window, now: { clock.time })
+    await second.begin()
+    await second.claim()
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == 5)
+    clock.time = Date(timeIntervalSince1970: 600)
+    await second.claim()
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == 6)
+    #expect(window.left(at: clock.time) == 0)
+}
+
+@Test @MainActor func aNarrowedCredentialThatCannotRotateSaysWhichPermissionToAllow() async {
+    let server = FakeMattone([
+        "GET /devices/whoami": [ok(quadState, 200)],
+        "POST /devices/device-1/quad/stop/1": [ok("{}", 403)],
+        "POST /devices/me/credential/rotate": [ok("{}", 403)],
+    ])
+    let model = controls(server, store: MemoryStore(credential))
+    await model.refresh()
+    #expect(await model.perform(.quadStop(1)) == false)
+    #expect(model.notice == "Allow “playback” for this TV in Celesti on the web, under Devices.")
+}
+
+// MARK: keychain
+
+private final class Writes: @unchecked Sendable {
+    var calls: [String] = []
+    var update: OSStatus = errSecSuccess
+    var add: OSStatus = errSecSuccess
+    var operations: KeychainWrites {
+        KeychainWrites(
+            update: { [self] _, _ in calls.append("update"); return update },
+            add: { [self] _ in calls.append("add"); return add }
+        )
+    }
+}
+
+@Test func theKeychainItemIsWrittenOverAndAddedOnlyWhenMissing() throws {
+    let existing = Writes()
+    try KeychainDeviceCredentialStore(writes: existing.operations).save(credential)
+    #expect(existing.calls == ["update"])
+
+    let missing = Writes()
+    missing.update = errSecItemNotFound
+    try KeychainDeviceCredentialStore(writes: missing.operations).save(credential)
+    #expect(missing.calls == ["update", "add"])
+
+    // A failed write is reported, and nothing was removed to make room for it.
+    let failing = Writes()
+    failing.update = errSecInteractionNotAllowed
+    #expect(throws: DeviceCredentialStoreError.keychain(errSecInteractionNotAllowed)) {
+        try KeychainDeviceCredentialStore(writes: failing.operations).save(credential)
+    }
+    #expect(failing.calls == ["update"])
 }
 
 @Test(arguments: [(404, "expired"), (429, "Too many tries"), (500, "cannot be reached")])
