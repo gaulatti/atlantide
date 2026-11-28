@@ -739,8 +739,8 @@ private final class CommandStreamClient {
         sseLog.log("Starting SSE connection for device \(deviceId, privacy: .public)")
 
         streamTask = Task {
-            var backoff: UInt64 = 1_000_000_000
-            var streamEndBackoff = CommandStreamReconnectPolicy.initialBackoff
+            var reconnectBackoff = CommandStreamReconnectPolicy.initialBackoff
+            var lastConnectedAt: Date?
 
             while !Task.isCancelled {
                 do {
@@ -760,7 +760,7 @@ private final class CommandStreamClient {
 
                     sseLog.log("SSE connected successfully, status: \(httpResponse.statusCode, privacy: .public)")
                     let connectedAt = Date()
-                    backoff = 1_000_000_000
+                    lastConnectedAt = connectedAt
                     var buffer = ""
 
                     for try await rawLine in bytes.lines {
@@ -800,22 +800,31 @@ private final class CommandStreamClient {
                     }
 
                     let lifetime = Date().timeIntervalSince(connectedAt)
+                    lastConnectedAt = nil
                     let wait = CommandStreamReconnectPolicy.next(
                         connectionLifetime: lifetime,
-                        previousBackoff: streamEndBackoff
+                        previousBackoff: reconnectBackoff
                     )
-                    streamEndBackoff = wait.nextBackoff
-                    sseLog.warning("SSE stream ended (server closed connection) after \(lifetime, privacy: .public)s, reconnecting in \(wait.delay, privacy: .public)s")
-                    try? await Task.sleep(for: .seconds(wait.delay))
+                    reconnectBackoff = wait.nextBackoff
+                    let delay = CommandStreamReconnectPolicy.jittered(wait.delay)
+                    sseLog.warning("SSE stream ended (server closed connection) after \(lifetime, privacy: .public)s, reconnecting in \(delay, format: .fixed(precision: 1), privacy: .public)s")
+                    try? await Task.sleep(for: .seconds(delay))
                 } catch {
                     if Task.isCancelled {
                         sseLog.log("SSE task cancelled, stopping reconnection")
                         break
                     }
-                    sseLog.error("SSE error: \(error, privacy: .public), reconnecting in \(backoff / 1_000_000_000)s")
-                    try? await Task.sleep(nanoseconds: backoff)
-                    backoff = min(backoff * 2, 30_000_000_000)
-                    sseLog.log("SSE reconnecting with backoff \(backoff / 1_000_000_000)s")
+                    // The same policy as a normal end: a connection that never opened has no lifetime to reset on.
+                    let lifetime = lastConnectedAt.map { Date().timeIntervalSince($0) } ?? 0
+                    lastConnectedAt = nil
+                    let wait = CommandStreamReconnectPolicy.next(
+                        connectionLifetime: lifetime,
+                        previousBackoff: reconnectBackoff
+                    )
+                    reconnectBackoff = wait.nextBackoff
+                    let delay = CommandStreamReconnectPolicy.jittered(wait.delay)
+                    sseLog.error("SSE error: \(error, privacy: .public), reconnecting in \(delay, format: .fixed(precision: 1), privacy: .public)s")
+                    try? await Task.sleep(for: .seconds(delay))
                 }
             }
 
