@@ -13,7 +13,7 @@ Each row maps a web action to its endpoint and says whether this client offers i
 
 The TV pairs from **Device controls** (home screen, user menu): `POST /devices/pairing`, the owner enters the code on
 the web, `POST /devices/pairing/claim`. The credential is kept in the keychain, sent on the command stream and on the
-controls below, and rotated with `POST /devices/me/credential/rotate` on start and after a refused permission. If the
+controls below, and rotated with `POST /devices/me/credential/rotate` on start, once a day, and after a refused permission. If the
 server answers `401`, it is dropped and the TV keeps streaming as an unpaired one. Mattone allows five claims in ten
 minutes, so the TV checks a few times on its own and when the viewer says the code was entered.
 

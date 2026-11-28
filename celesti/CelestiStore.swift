@@ -117,6 +117,7 @@ final class CelestiAppModel: ObservableObject {
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     @Published var deviceControlsPresented = false
+    private var credentialUpkeep: Task<Void, Never>?
     private var registrationTask: Task<Void, Never>?
     private var activeChannelGroupSummary: CelestiChannelGroupSummary?
     private var activeChannelGroupPage = 0
@@ -406,6 +407,8 @@ final class CelestiAppModel: ObservableObject {
         log.log("Restart application command received; resetting app lifecycle")
         registrationTask?.cancel()
         registrationTask = nil
+        credentialUpkeep?.cancel()
+        credentialUpkeep = nil
         commandStream.disconnect()
         dvrAutoHideTask?.cancel()
         dvrAutoHideTask = nil
@@ -461,6 +464,7 @@ final class CelestiAppModel: ObservableObject {
                         await self.refreshChannelGroups()
                         log.log("Device registered! Starting command stream")
                         await self.collectCredentialSuccessor()
+                        self.keepCredentialCurrent()
                         self.startCommandStream()
                         return
                     }
@@ -477,6 +481,18 @@ final class CelestiAppModel: ObservableObject {
     func reconnectCommandStream() {
         commandStream.disconnect()
         startCommandStream()
+    }
+
+    /// A television can stay on for weeks: ask once a day, so a credential nearing expiry is renewed and a failed
+    /// attempt is retried the next day (gaulatti/mattone#23).
+    private func keepCredentialCurrent() {
+        credentialUpkeep?.cancel()
+        credentialUpkeep = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(86_400)) } catch { return }
+                await self?.collectCredentialSuccessor()
+            }
+        }
     }
 
     /// Collects a successor credential when there is one: after the owner changed its permissions, or near expiry.
