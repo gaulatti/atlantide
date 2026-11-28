@@ -17,6 +17,10 @@ controls below, and rotated with `POST /devices/me/credential/rotate` on start, 
 server answers `401`, it is dropped and the TV keeps streaming as an unpaired one. Mattone allows five claims in ten
 minutes, so the TV checks a few times on its own and when the viewer says the code was entered.
 
+A TV that is not registered yet also offers pairing (#41): its registration screen shows an 8-character pairing code
+beside the device code, renewed every nine minutes. Entering both under "Add a screen" on the web registers and pairs
+it; the TV claims once `whoami` says it is registered, never before. Adding by the device code alone works as before.
+
 ## Capabilities
 
 | # | Web action (`frontend/app/routes/`) | On this client | Endpoint used | Needs |

@@ -54,13 +54,16 @@ struct ContentView: View {
         switch appModel.registrationState {
         case .pending:
             SabellaTVChromeScreen(productName: "Celesti") {
-                SabellaTVRegistration(deviceID: appModel.deviceId, demo: appModel.showDemoMode) {
-                    let registrationURL = CelestiAPIConfiguration.endpoint("register/\(appModel.deviceId)")
-                    if let image = QRCodeFactory.image(for: registrationURL.absoluteString, size: 360) {
-                        Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                    } else {
-                        ProgressView().tint(.black)
+                VStack(spacing: 0) {
+                    SabellaTVRegistration(deviceID: appModel.deviceId, demo: appModel.showDemoMode) {
+                        let registrationURL = CelestiAPIConfiguration.endpoint("register/\(appModel.deviceId)")
+                        if let image = QRCodeFactory.image(for: registrationURL.absoluteString, size: 360) {
+                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
+                        } else {
+                            ProgressView().tint(.black)
+                        }
                     }
+                    PairingCodeLine(enrollment: appModel.enrollment)
                 }
             }
         case .standby:
@@ -120,6 +123,24 @@ struct ContentView: View {
                 systemImage: $0.kind.systemImage
             )
         })
+    }
+}
+
+/// The pairing code beside the device code (gaulatti/atlantide#41).
+private struct PairingCodeLine: View {
+    @ObservedObject var enrollment: EnrollmentPairing
+
+    var body: some View {
+        if let code = enrollment.displayCode {
+            HStack(spacing: 24) {
+                SabellaTVSectionLabel("Pairing code")
+                Text(code).font(BleeckerTypography.primary(52, weight: .semibold))
+                Text("Enter it with the device code to let this TV manage itself")
+                    .font(BleeckerTypography.secondary(28))
+                    .foregroundStyle(BleeckerPalette.dark.textSecondary)
+            }
+            .padding(.bottom, 28)
+        }
     }
 }
 

@@ -118,6 +118,7 @@ final class CelestiAppModel: ObservableObject {
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     @Published var deviceControlsPresented = false
     private var credentialUpkeep: Task<Void, Never>?
+    private(set) lazy var enrollment = EnrollmentPairing(deviceCode: deviceId, store: credentials)
     private var registrationTask: Task<Void, Never>?
     private var activeChannelGroupSummary: CelestiChannelGroupSummary?
     private var activeChannelGroupPage = 0
@@ -180,6 +181,7 @@ final class CelestiAppModel: ObservableObject {
     func showDemoMode() {
         log.log("showDemoMode entered")
         registrationTask?.cancel()
+        enrollment.stop()
         commandStream.disconnect()
         nickname = nil
         registrationState = .demo
@@ -409,6 +411,7 @@ final class CelestiAppModel: ObservableObject {
         registrationTask = nil
         credentialUpkeep?.cancel()
         credentialUpkeep = nil
+        enrollment.stop()
         commandStream.disconnect()
         dvrAutoHideTask?.cancel()
         dvrAutoHideTask = nil
@@ -466,8 +469,14 @@ final class CelestiAppModel: ObservableObject {
                         await self.collectCredentialSuccessor()
                         self.keepCredentialCurrent()
                         self.startCommandStream()
+                        // Paired as it was added: the stream opens as before, then again with the credential.
+                        Task { [weak self] in
+                            guard let self, await self.enrollment.collect() else { return }
+                            self.reconnectCommandStream()
+                        }
                         return
                     }
+                    self.enrollment.offer()
                 } catch {
                     log.error("Registration polling error: \(error, privacy: .public)")
                 }

@@ -327,3 +327,110 @@ nonisolated enum CommandStreamAuthorization {
         store.clear()
     }
 }
+
+/// Pairing offered on the registration screen (gaulatti/atlantide#41). While the TV is unregistered it shows a pairing
+/// code beside its device code. Entering both on the web registers the TV and approves its credential in one step, so
+/// the TV claims only once it finds itself registered: a claim before that could never succeed, and claims are limited.
+@MainActor
+final class EnrollmentPairing: ObservableObject {
+    /// A pairing lasts ten minutes at Mattone; a new code is shown before the old one lapses.
+    static let codeSeconds: Double = 540
+    /// How long to wait after a start that failed before trying again.
+    static let retrySeconds: Double = 120
+    /// The device can be seen as registered a moment before its credential is ready.
+    static let claimDelays: [Double] = [0, 3, 10]
+
+    @Published private(set) var code: String?
+
+    private let deviceCode: String
+    private let api: DevicePairingAPI
+    private let store: any DeviceCredentialStoring
+    private let sleep: @Sendable (Double) async throws -> Void
+    private let makeSecrets: @Sendable () -> PairingSecrets
+    private let window: ClaimWindow
+    private let now: () -> Date
+    private var secrets: PairingSecrets?
+    private var renewal: Task<Void, Never>?
+
+    init(
+        deviceCode: String,
+        api: DevicePairingAPI = DevicePairingAPI(),
+        store: any DeviceCredentialStoring,
+        sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        makeSecrets: @escaping @Sendable () -> PairingSecrets = { PairingSecrets.generate() },
+        window: ClaimWindow? = nil,
+        now: @escaping () -> Date = { Date() }
+    ) {
+        self.deviceCode = deviceCode
+        self.api = api
+        self.store = store
+        self.sleep = sleep
+        self.makeSecrets = makeSecrets
+        self.window = window ?? .shared
+        self.now = now
+    }
+
+    /// The code as it is shown, in two groups; the web accepts it with or without the dash.
+    var displayCode: String? {
+        code.map { "\($0.prefix(4))-\($0.dropFirst(4))" }
+    }
+
+    /// Starts offering a code, and keeps it fresh. Calling it again changes nothing.
+    func offer() {
+        guard renewal == nil else { return }
+        renewal = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let wait = await self?.start() else { return }
+                do { try await self?.sleep(wait) } catch { return }
+            }
+        }
+    }
+
+    private func start() async -> Double {
+        let next = makeSecrets()
+        do {
+            try await api.start(deviceCode: deviceCode, secrets: next)
+        } catch {
+            // The previous code is gone or about to be: showing none is better than showing one that fails.
+            secrets = nil
+            code = nil
+            return Self.retrySeconds
+        }
+        guard !Task.isCancelled else { return Self.codeSeconds }
+        secrets = next
+        code = next.code
+        return Self.codeSeconds
+    }
+
+    /// The TV is registered: collect the credential if the pairing code was entered. Returns whether it was. A TV
+    /// added by its device code alone has nothing to collect and stays as it is.
+    func collect() async -> Bool {
+        let offered = secrets
+        stop()
+        guard let offered else { return false }
+        for delay in Self.claimDelays {
+            if delay > 0 {
+                do { try await sleep(delay) } catch { return false }
+            }
+            guard window.left(at: now()) > 0 else { return false }
+            window.record(at: now())
+            switch try? await api.claim(deviceCode: deviceCode, secrets: offered) {
+            case .claimed(let credential):
+                return (try? store.save(credential)) != nil
+            case .gone, .rateLimited:
+                return false
+            case .pending, nil:
+                continue
+            }
+        }
+        return false
+    }
+
+    /// Withdraws the code.
+    func stop() {
+        renewal?.cancel()
+        renewal = nil
+        secrets = nil
+        code = nil
+    }
+}
