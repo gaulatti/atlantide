@@ -174,11 +174,16 @@ enum PlaybackCommandPolicy {
 /// How long the app waits before reopening a command connection the server closed. A connection that
 /// lasted is reopened after a second; one that keeps ending quickly backs off up to 30 seconds, so a
 /// server that closes every few seconds is not answered with a tight loop of reconnects.
+/// How the command stream waits before it reconnects (gaulatti/atlantide#38). Both a stream that ends normally and a
+/// stream that fails wait 1 s, doubling to a 30 s cap, each wait jittered by ±20%. The backoff goes back to 1 s only
+/// after a connection has held for 60 s, so a connection that drops straight after it opens keeps backing off.
 enum CommandStreamReconnectPolicy {
-    static let minimumHealthyLifetime: TimeInterval = 10
+    static let minimumHealthyLifetime: TimeInterval = 60
     static let initialBackoff: TimeInterval = 1
     static let maximumBackoff: TimeInterval = 30
+    static let jitterFraction: Double = 0.2
 
+    /// `connectionLifetime` is how long the connection that just ended was open (0 when it never opened).
     static func next(
         connectionLifetime: TimeInterval,
         previousBackoff: TimeInterval
@@ -188,6 +193,14 @@ enum CommandStreamReconnectPolicy {
         }
         let delay = min(max(previousBackoff, initialBackoff), maximumBackoff)
         return (delay, min(delay * 2, maximumBackoff))
+    }
+
+    /// The wait actually slept: `delay` scaled by a factor from ±20%. `factor` is injected so tests are exact.
+    static func jittered(
+        _ delay: TimeInterval,
+        factor: (ClosedRange<Double>) -> Double = { Double.random(in: $0) }
+    ) -> TimeInterval {
+        delay * factor((1 - jitterFraction)...(1 + jitterFraction))
     }
 }
 

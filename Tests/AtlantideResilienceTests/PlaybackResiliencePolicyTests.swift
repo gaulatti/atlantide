@@ -172,7 +172,15 @@ import Testing
 @Test func theCommandConnectionBacksOffWhenTheServerKeepsClosingIt() {
     // A connection that lasted is reopened after a second and the backoff resets.
     #expect(CommandStreamReconnectPolicy.next(connectionLifetime: 120, previousBackoff: 16) == (1, 1))
-    #expect(CommandStreamReconnectPolicy.next(connectionLifetime: 10, previousBackoff: 8) == (1, 1))
+    // A connection that held for only 10 s does not reset the backoff; it stays at its doubled value.
+    #expect(CommandStreamReconnectPolicy.next(connectionLifetime: 10, previousBackoff: 8) == (8, 16))
+    #expect(CommandStreamReconnectPolicy.next(connectionLifetime: 59, previousBackoff: 16) == (16, 30))
+    #expect(CommandStreamReconnectPolicy.next(connectionLifetime: 60, previousBackoff: 16) == (1, 1))
+    // Jitter is ±20% of the delay, from the range the policy asks for.
+    var seen: ClosedRange<Double>?
+    #expect(CommandStreamReconnectPolicy.jittered(10, factor: { range in seen = range; return range.lowerBound }) == 8)
+    #expect(seen == 0.8...1.2)
+    #expect(CommandStreamReconnectPolicy.jittered(30, factor: { $0.upperBound }) == 36)
     // Connections that end within seconds back off up to the cap, never a tight loop.
     var backoff = CommandStreamReconnectPolicy.initialBackoff
     var delays: [TimeInterval] = []
