@@ -362,3 +362,97 @@ private func controls(_ server: FakeMattone, store: MemoryStore) -> DeviceContro
     #expect(unpaired.notice == "Pair this TV first.")
     #expect(await server.sent("POST", "/devices/device-1/stop").isEmpty)
 }
+
+// MARK: pairing on the registration screen
+
+@MainActor
+private func enrollment(
+    _ server: FakeMattone,
+    store: MemoryStore,
+    window: ClaimWindow? = nil,
+    sleep: @escaping @Sendable (Double) async throws -> Void = { seconds in
+        // A code's lifetime never passes in a test; the short waits between claims pass at once.
+        if seconds >= EnrollmentPairing.retrySeconds { try await Task.sleep(for: .seconds(3600)) }
+    }
+) -> EnrollmentPairing {
+    EnrollmentPairing(
+        deviceCode: "TV",
+        api: DevicePairingAPI(baseURL: base.appendingPathComponent("devices"), client: server),
+        store: store,
+        sleep: sleep,
+        makeSecrets: { PairingSecrets(code: "ABCD2345", pollSecret: "secret") },
+        window: window ?? ClaimWindow(),
+        now: { Date(timeIntervalSince1970: 1000) }
+    )
+}
+
+@MainActor
+private func untilShown(_ model: EnrollmentPairing) async throws {
+    for _ in 0..<500 where model.code == nil { try await Task.sleep(for: .milliseconds(2)) }
+}
+
+@Test @MainActor func anUnregisteredTVShowsACodeAndClaimsOnlyOnceRegistered() async throws {
+    let server = FakeMattone([
+        "POST /devices/pairing": [ok("{}", 202)],
+        "POST /devices/pairing/claim": [ok("{}", 425), ok(#"{"token":"pmp_pat_new","expiresAt":"x"}"#)],
+    ])
+    let store = MemoryStore()
+    let model = enrollment(server, store: store)
+    model.offer()
+    model.offer()
+    try await untilShown(model)
+    #expect(model.displayCode == "ABCD-2345")
+    #expect(await server.sent("POST", "/devices/pairing").count == 1)
+    #expect(await server.sent("POST", "/devices/pairing/claim").isEmpty)
+
+    #expect(await model.collect())
+    #expect(store.load()?.token == "pmp_pat_new")
+    #expect(model.code == nil)
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == 2)
+}
+
+@Test @MainActor func aTVAddedByItsDeviceCodeAloneStaysAsItIs() async throws {
+    let server = FakeMattone(["POST /devices/pairing": [ok("{}", 202)], "POST /devices/pairing/claim": [ok("{}", 425)]])
+    let store = MemoryStore()
+    let model = enrollment(server, store: store)
+    model.offer()
+    try await untilShown(model)
+    #expect(await model.collect() == false)
+    #expect(store.load() == nil)
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == EnrollmentPairing.claimDelays.count)
+}
+
+@Test @MainActor func aTVAlreadyRegisteredAtStartAsksForNothing() async {
+    let server = FakeMattone([:])
+    #expect(await enrollment(server, store: MemoryStore()).collect() == false)
+    #expect(await server.requests.isEmpty)
+}
+
+@Test @MainActor func theCodeIsRenewedAndAFailedStartShowsNone() async throws {
+    let server = FakeMattone([
+        "POST /devices/pairing": [ok("{}", 202), ok("{}", 202), ok("{}", 429)],
+    ])
+    final class Waits: @unchecked Sendable { var seen: [Double] = [] }
+    let waits = Waits()
+    let model = enrollment(server, store: MemoryStore(), sleep: { seconds in
+        waits.seen.append(seconds)
+        if waits.seen.count >= 3 { try await Task.sleep(for: .seconds(3600)) }
+    })
+    model.offer()
+    for _ in 0..<500 where waits.seen.count < 3 { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(waits.seen == [EnrollmentPairing.codeSeconds, EnrollmentPairing.codeSeconds, EnrollmentPairing.retrySeconds])
+    #expect(model.code == nil)
+    #expect(await server.sent("POST", "/devices/pairing").count == 3)
+    model.stop()
+}
+
+@Test @MainActor func collectingStaysInsideTheDevicesClaimWindow() async throws {
+    let server = FakeMattone(["POST /devices/pairing": [ok("{}", 202)], "POST /devices/pairing/claim": [ok("{}", 425)]])
+    let window = ClaimWindow()
+    for _ in 0..<4 { window.record(at: Date(timeIntervalSince1970: 900)) }
+    let model = enrollment(server, store: MemoryStore(), window: window)
+    model.offer()
+    try await untilShown(model)
+    #expect(await model.collect() == false)
+    #expect(await server.sent("POST", "/devices/pairing/claim").count == 1)
+}
