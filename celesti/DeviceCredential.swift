@@ -134,6 +134,15 @@ nonisolated struct DevicePairingAPI: Sendable {
         guard status == 202 else { throw DeviceControlError.unavailable }
     }
 
+    /// Whether Mattone still says this TV is not registered (`whoami` answers 404). Anything else, or no answer, is
+    /// not a yes.
+    func isUnregistered(deviceCode: String) async -> Bool {
+        var request = URLRequest(url: baseURL.appendingPathComponent("whoami"))
+        request.setValue(deviceCode, forHTTPHeaderField: "X-Device-ID")
+        guard let (_, response) = try? await client.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 404
+    }
+
     func claim(deviceCode: String, secrets: PairingSecrets) async throws -> PairingClaim {
         let (status, data) = try await post("pairing/claim", body: [
             "deviceCode": deviceCode,
@@ -337,6 +346,8 @@ final class EnrollmentPairing: ObservableObject {
     static let codeSeconds: Double = 540
     /// How long to wait after a start that failed before trying again.
     static let retrySeconds: Double = 120
+    /// How soon to look again when a shown code was not replaced.
+    static let recheckSeconds: Double = 5
     /// The device can be seen as registered a moment before its credential is ready.
     static let claimDelays: [Double] = [0, 3, 10]
 
@@ -387,6 +398,9 @@ final class EnrollmentPairing: ObservableObject {
     }
 
     private func start() async -> Double {
+        // A new start drops the pending one at Mattone, approval included. So a code already shown is replaced only
+        // while Mattone still says the TV is unregistered; otherwise it is about to be seen as registered.
+        if secrets != nil, await !api.isUnregistered(deviceCode: deviceCode) { return Self.recheckSeconds }
         let next = makeSecrets()
         do {
             try await api.start(deviceCode: deviceCode, secrets: next)

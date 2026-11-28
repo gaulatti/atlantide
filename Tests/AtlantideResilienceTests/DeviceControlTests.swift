@@ -431,6 +431,7 @@ private func untilShown(_ model: EnrollmentPairing) async throws {
 @Test @MainActor func theCodeIsRenewedAndAFailedStartShowsNone() async throws {
     let server = FakeMattone([
         "POST /devices/pairing": [ok("{}", 202), ok("{}", 202), ok("{}", 429)],
+        "GET /devices/whoami": [ok("{}", 404)],
     ])
     final class Waits: @unchecked Sendable { var seen: [Double] = [] }
     let waits = Waits()
@@ -455,4 +456,21 @@ private func untilShown(_ model: EnrollmentPairing) async throws {
     try await untilShown(model)
     #expect(await model.collect() == false)
     #expect(await server.sent("POST", "/devices/pairing/claim").count == 1)
+}
+
+@Test @MainActor func aShownCodeIsNotReplacedOnceTheTVMayHaveBeenApproved() async throws {
+    // Registered when the renewal comes round: the owner has just approved.
+    let server = FakeMattone(["POST /devices/pairing": [ok("{}", 202)], "GET /devices/whoami": [ok("{}", 200)]])
+    final class Waits: @unchecked Sendable { var seen: [Double] = [] }
+    let waits = Waits()
+    let model = enrollment(server, store: MemoryStore(), sleep: { seconds in
+        waits.seen.append(seconds)
+        if waits.seen.count >= 3 { try await Task.sleep(for: .seconds(3600)) }
+    })
+    model.offer()
+    for _ in 0..<500 where waits.seen.count < 3 { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(waits.seen == [EnrollmentPairing.codeSeconds, EnrollmentPairing.recheckSeconds, EnrollmentPairing.recheckSeconds])
+    #expect(model.code == "ABCD2345")
+    #expect(await server.sent("POST", "/devices/pairing").count == 1)
+    model.stop()
 }
