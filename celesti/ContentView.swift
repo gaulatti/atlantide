@@ -30,6 +30,13 @@ struct ContentView: View {
         .task {
             appModel.startIfNeeded()
         }
+        .fullScreenCover(isPresented: $appModel.deviceControlsPresented) {
+            DeviceControlView(
+                deviceCode: appModel.deviceId,
+                credentials: appModel.credentials,
+                onPaired: appModel.reconnectCommandStream
+            )
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             appModel.handleScenePhase(phase)
         }
@@ -75,6 +82,12 @@ struct ContentView: View {
             userDetail: "Registered television · \(appModel.deviceId)",
             userActions: [
                 SabellaTVUserAction(
+                    id: "device-controls",
+                    title: "Device controls",
+                    subtitle: "Layout, quad and emergency channels, and channel groups.",
+                    systemImage: "slider.horizontal.3"
+                ),
+                SabellaTVUserAction(
                     id: "refresh-channels",
                     title: "Refresh channel library",
                     subtitle: "Reload groups and channel availability from Celesti.",
@@ -83,8 +96,11 @@ struct ContentView: View {
             ],
             retry: { Task { await appModel.refreshChannelGroups() } },
             selectUserAction: { action in
-                guard action.id == "refresh-channels" else { return }
-                Task { await appModel.refreshChannelGroups() }
+                switch action.id {
+                case "device-controls": appModel.deviceControlsPresented = true
+                case "refresh-channels": Task { await appModel.refreshChannelGroups() }
+                default: break
+                }
             }
         ) { selected in
             guard let group = appModel.channelGroups.first(where: { $0.id == selected.id }) else { return }
