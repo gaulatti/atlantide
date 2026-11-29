@@ -12,8 +12,8 @@ build_number="$3"
 output_directory="$4"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-if [ "$(xcodebuild -version | sed -n '1p')" != "Xcode 26.6" ]; then
-  echo "internal builds require Xcode 26.6" >&2
+if [ "$(xcodebuild -version | sed -n '1p')" != "Xcode 27.2" ]; then
+  echo "internal builds require Xcode 27.2" >&2
   exit 1
 fi
 

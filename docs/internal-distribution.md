@@ -22,7 +22,7 @@ version/build number.
 
 ## Prerequisites
 
-- Xcode 26.6 with the tvOS platform installed.
+- Xcode 27.2 with the tvOS platform installed (the same version CI selects).
 - A physical Apple TV in Developer Mode, paired and reachable from the Mac.
 - An existing Apple Development identity and provisioning profile for team
   `N32N2U54JS` and bundle `com.gaulatti.celesti`.

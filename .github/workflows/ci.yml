@@ -47,7 +47,7 @@ jobs:
     if: &verify-code >-
       github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.pull_request == '' && !inputs.check_author)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     outputs:
       workflow_tests_passed: ${{ steps.workflow-tests.outputs.workflow_tests_passed }}
@@ -70,9 +70,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.22.0
-      - name: Select Xcode 26.6
+      - name: Select Xcode 27.2
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
       - name: Verify source and dependency contracts
         run: scripts/verify-source-contract.sh
@@ -237,14 +237,14 @@ jobs:
   build:
     if: *verify-code
     timeout-minutes: 45
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Select Xcode 26.6
+      - name: Select Xcode 27.2
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
       - name: Resolve the locked remote package graph
         run: |

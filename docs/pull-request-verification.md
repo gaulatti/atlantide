@@ -8,7 +8,7 @@ receipt in the initial ready PR body. Never push directly to `main`.
 
 Every PR runs:
 
-- the source and dependency contract and the resilience tests (`swift test`) on `macos-26` with Xcode 26.6,
+- the source and dependency contract and the resilience tests (`swift test`) on the `xcode-27` runner with Xcode 27.2,
 - the locked Sabella package resolution, the tvOS simulator build, and the unsigned Release build with `scripts/verify-internal-app.sh`,
 - the workflow-contract tests in `.github/tests`.
 
