@@ -30,12 +30,9 @@ version/build number.
 - A previously verified signed `.app` retained locally before replacing an
   existing installation.
 
-GitHub Actions also needs a fine-grained, read-only
-`SABELLA_READ_TOKEN` repository secret with access to the private
-`gaulatti/sabella` repository. Without it, CI still enforces the source contract
-and runs the resilience tests, then reports the package/build boundary as a
-notice instead of attempting an unauthenticated clone. Local internal builds use
-the operator's existing Git credentials and never print them.
+`gaulatti/sabella` is public, so GitHub Actions needs no repository secret to
+resolve it: every pull request and `main` push resolves the locked package graph
+and builds the tvOS simulator and unsigned Release applications.
 
 List candidates and record the chosen name, model, tvOS version, and Xcode
 destination ID/UDID without committing serial numbers or device identifiers.
