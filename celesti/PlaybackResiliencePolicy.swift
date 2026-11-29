@@ -171,9 +171,6 @@ enum PlaybackCommandPolicy {
     }
 }
 
-/// How long the app waits before reopening a command connection the server closed. A connection that
-/// lasted is reopened after a second; one that keeps ending quickly backs off up to 30 seconds, so a
-/// server that closes every few seconds is not answered with a tight loop of reconnects.
 /// How the command stream waits before it reconnects (gaulatti/atlantide#38). Both a stream that ends normally and a
 /// stream that fails wait 1 s, doubling to a 30 s cap, each wait jittered by ±20%. The backoff goes back to 1 s only
 /// after a connection has held for 60 s, so a connection that drops straight after it opens keeps backing off.
