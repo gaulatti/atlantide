@@ -5,7 +5,7 @@ operational controllers for remote single-stream, quad, and emergency modes. It
 does not own a parallel visual or remote-interaction system. Sabella owns both
 presentation and decoder selection for authenticated live-channel playback.
 
-All tvOS presentation is composed from the remote Sabella Swift package pinned
+to exact release `0.2.2` (revision `c8a8a434e2790e69a6d4427447951a0b16346a02`). No sibling checkout
 to exact revision `c99caedee5d97a17f5c4a745a9ae3741320315dc`. No sibling checkout
 or moving branch participates in clean, CI, or internal builds. This includes
 typography, palette, brand assets, ambient and panel surfaces, registration and

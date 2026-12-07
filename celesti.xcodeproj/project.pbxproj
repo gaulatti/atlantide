@@ -368,8 +368,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/gaulatti/sabella.git";
 			requirement = {
-				kind = revision;
-				revision = c99caedee5d97a17f5c4a745a9ae3741320315dc;
+				kind = exactVersion;
+				version = 0.2.2;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

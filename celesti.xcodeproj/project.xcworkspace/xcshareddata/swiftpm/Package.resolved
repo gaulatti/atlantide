@@ -15,7 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kingslay/KSPlayer.git",
       "state" : {
-        "revision" : "10a40a1c0001d75307ad5922d1d1bc0cb01c89b4"
+        "revision" : "bdfa2da39bb18865b317c4ffd08cdef5f8efc043",
+        "version" : "2.3.4"
       }
     },
     {
@@ -23,7 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/gaulatti/sabella.git",
       "state" : {
-        "revision" : "c99caedee5d97a17f5c4a745a9ae3741320315dc"
+        "revision" : "c8a8a434e2790e69a6d4427447951a0b16346a02",
+        "version" : "0.2.2"
       }
     }
   ],
