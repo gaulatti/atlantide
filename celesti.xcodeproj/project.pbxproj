@@ -369,7 +369,7 @@
 			repositoryURL = "https://github.com/gaulatti/sabella.git";
 			requirement = {
 				kind = revision;
-				revision = 022c515e059d3e2c29ceb5c64815b685ec033d21;
+				revision = c99caedee5d97a17f5c4a745a9ae3741320315dc;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
