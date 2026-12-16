@@ -43,7 +43,8 @@ let package = Package(
         .testTarget(
             name: "AtlantideResilienceTests",
             dependencies: ["AtlantideResilience"],
-            path: "Tests/AtlantideResilienceTests"
+            path: "Tests/AtlantideResilienceTests",
+            exclude: ["clouseau-coverage.int.spec.sh"]
         ),
     ]
 )
