@@ -22,7 +22,10 @@ xcrun llvm-cov export -format=lcov \
   -instr-profile="$bin/codecov/default.profdata" \
   "$bin/AtlantideResilienceTests.xctest/Contents/MacOS/AtlantideResilienceTests" \
   $(cat coverage/swift-sources.txt) \
-  | sed "s#^SF:$root/#SF:#" > coverage/llvm.lcov
+  | sed "s#^SF:$root/#SF:#" \
+  | awk -F, -v OFS=, '/^DA:/ && ($2 !~ /^[0-9]+$/ || length($2) > 15) { $2 = 1; n++ } { print }
+      END { if (n) print "clouseau-coverage.sh: " n " wrapped DA hit count(s) set to 1 (executed)" > "/dev/stderr" }' \
+  > coverage/llvm.lcov
 while IFS= read -r file; do
   grep -qx "SF:$file" coverage/llvm.lcov && continue
   {
