@@ -16,7 +16,6 @@ let package = Package(
             path: "celesti",
             exclude: [
                 "Assets.xcassets",
-                "CelestiStore.swift",
                 "ContentView.swift",
                 "DeviceControlView.swift",
                 "DvrViews.swift",
@@ -29,12 +28,15 @@ let package = Package(
                 "celestiApp.swift",
             ],
             sources: [
+                "CelestiStore.swift",
                 "CelestiAPIConfiguration.swift",
                 "ChannelLibrary.swift",
                 "ChannelViewingHistory.swift",
                 "ChannelViewingRuntime.swift",
                 "DeviceControl.swift",
                 "DeviceCredential.swift",
+                "MetadataCollector.swift",
+                "PlaybackPresentation.swift",
                 "PlaybackResiliencePolicy.swift",
                 "StopCommandPolicy.swift",
                 "StreamStallWatchdog.swift",

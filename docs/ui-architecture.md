@@ -153,6 +153,27 @@ position-only `frozen_playback` recovery is replaced by this watchdog; its
 buffering-stall recovery and offline probes are unchanged. A restart there
 re-resolves and prepares the same URL again.
 
+## Stream title
+
+On the AVPlayer path the single-player view (`CelestiStore`) attaches an
+`AVPlayerItemMetadataOutput` to each item it prepares in `play()`, with a
+`MetadataCollector` as its delegate. The collector reports the first title in
+the item's timed metadata (common key `title`, or an identifier containing
+"title" such as ICY `StreamTitle`), and the title
+becomes the current `PlaybackPresentation`'s `streamTitle`. The output holds its
+delegate weakly, so `PlayerController.metadataCollector` keeps the collector for
+the item's lifetime; `stop()`, the retry that replaces the item and the offline
+probe that clears it all release it. The item that replaces it on a retry has
+no metadata output, so titles stop until the next `play()`.
+
+The Swift package compiles PlayerController's metadata state, installation and
+release code from `CelestiStore.swift`; app-only playback dependencies are
+excluded with `SWIFT_PACKAGE`. The regression tests instantiate that controller,
+mock the metadata output's weak delegate and capture the collector callback
+supplied by the controller. Delivering a title through that callback must update
+and publish the current presentation. The tests also check release on stop and
+collector replacement without starting playback or contacting a stream.
+
 ## Command connection and playback commands
 
 The device keeps one server-sent-events connection to Mattone for its commands. Mattone re-sends a

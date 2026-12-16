@@ -1,12 +1,14 @@
 import AVFoundation
+import Foundation
+import Combine
+
+#if !SWIFT_PACKAGE
 import CoreImage
 import CoreImage.CIFilterBuiltins
-import Foundation
 import OSLog
 import Sabella
 import SwiftUI
 import UIKit
-import Combine
 
 private let log = Logger(subsystem: "com.gaulatti.celesti", category: "CelestiStore")
 private let resolverLog = Logger(subsystem: "com.gaulatti.celesti", category: "StreamResolver")
@@ -40,11 +42,6 @@ enum RegistrationState: Equatable {
     case demo
 }
 
-enum PlaybackSource: Equatable {
-    case remoteCommand
-    case demo
-}
-
 enum DvrAction: Equatable {
     case none
     case play
@@ -55,22 +52,6 @@ enum DvrAction: Equatable {
 
 private let bitrateCaps: [Double] = [0, 3_500_000, 2_000_000, 1_200_000, 800_000, 400_000]
 private let playerLog = Logger(subsystem: "com.gaulatti.celesti", category: "Player")
-
-struct PlaybackPresentation: Equatable {
-    var source: PlaybackSource
-    var radioName: String?
-    var streamTitle: String?
-    var isAudioOnly: Bool
-    var isBuffering: Bool
-    var isPaused: Bool = false
-    var currentTime: Double = 0
-    var duration: Double = 0
-    var qualityTier: Int = 3
-    var isPlaybackFailed: Bool = false
-    var failedStreamName: String? = nil
-    /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
-    var isReconnecting: Bool = false
-}
 
 @MainActor
 final class CelestiAppModel: ObservableObject {
@@ -904,20 +885,43 @@ private final class CommandStreamClient {
     }
 }
 
+#endif
+
+@MainActor
 final class PlayerController: NSObject, ObservableObject {
+    var onPresentationChanged: ((PlaybackPresentation?) -> Void)?
+    var currentPresentation: PlaybackPresentation? {
+        didSet {
+            onPresentationChanged?(currentPresentation)
+#if !SWIFT_PACKAGE
+            publishDerivedChannelViewingActivity()
+#endif
+        }
+    }
+
+    /// AVPlayerItemMetadataOutput holds its delegate weakly. This property owns it until the item is released.
+    private(set) var metadataCollector: MetadataCollector?
+
+    /// Shared by play() and unit tests, which inject the output and capture the collector callback.
+    func installMetadataCollector(
+        on output: AVPlayerItemMetadataOutput,
+        makeCollector: (@escaping @MainActor @Sendable (String?) -> Void) -> MetadataCollector = { MetadataCollector(onTitle: $0) }
+    ) {
+        let collector = makeCollector { [weak self] title in
+            guard let self, var presentation = self.currentPresentation else { return }
+            presentation.streamTitle = title
+            self.currentPresentation = presentation
+        }
+        metadataCollector = collector
+        output.setDelegate(collector, queue: DispatchQueue.main)
+    }
+
+#if !SWIFT_PACKAGE
     let player = AVPlayer()
     @Published var ksCoordinator: KSVideoPlayer.Coordinator?
     @Published var isUsingKSPlayer = false
-    var onPresentationChanged: ((PlaybackPresentation?) -> Void)?
     var onDvrStateChanged: ((DvrAction?) -> Void)?
     var onChannelViewingPlaybackChanged: ((ChannelViewingPlaybackEvent) -> Void)?
-
-    private var currentPresentation: PlaybackPresentation? {
-        didSet {
-            onPresentationChanged?(currentPresentation)
-            publishDerivedChannelViewingActivity()
-        }
-    }
 
     private var updateTask: Task<Void, Never>?
     private var timeObserver: Any?
@@ -1026,7 +1030,11 @@ final class PlayerController: NSObject, ObservableObject {
         )
     }
 
+#endif
+
     func stop() {
+        metadataCollector = nil
+#if !SWIFT_PACKAGE
         playerLog.log("stop called")
         playbackRequestArbiter.invalidate()
         publishChannelViewingActivity(.stopped)
@@ -1101,8 +1109,10 @@ final class PlayerController: NSObject, ObservableObject {
         }
 
         UIApplication.shared.isIdleTimerDisabled = PlaybackIdleTimerPolicy.isDisabled(for: .inactive)
+#endif
     }
 
+#if !SWIFT_PACKAGE
     func openYouTube(videoId: String) {
         playerLog.log("openYouTube: videoId=\(videoId, privacy: .public)")
         let urls = [
@@ -1324,12 +1334,7 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
-            guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
-            self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
+        installMetadataCollector(on: metadataOutput)
         item.add(metadataOutput)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
@@ -2034,6 +2039,8 @@ final class PlayerController: NSObject, ObservableObject {
             let item = AVPlayerItem(asset: asset)
             let resumeTime = player.currentTime()
 
+            // The new item has no metadata output, so the old item's collector goes with it.
+            metadataCollector = nil
             player.replaceCurrentItem(with: item)
             if resumeTime.seconds.isFinite && resumeTime.seconds > 0 {
                 player.seek(to: resumeTime)
@@ -2086,6 +2093,7 @@ final class PlayerController: NSObject, ObservableObject {
         ksCoordinator?.resetPlayer()
         ksCoordinator = nil
         player.pause()
+        metadataCollector = nil
         player.replaceCurrentItem(with: nil)
         isUsingKSPlayer = false
         recoveryAttempt = 0
@@ -2131,34 +2139,10 @@ final class PlayerController: NSObject, ObservableObject {
         lastTierChangeAt = now
         playerLog.log("maybeUpgradeQuality: upgraded to tier \(self.qualityTier)")
     }
+#endif
 }
 
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
-
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
-    }
-
-    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
-    }
-}
-
+#if !SWIFT_PACKAGE
 struct ResolvedStream {
     let url: URL
     let headers: [String: String]
@@ -2388,3 +2372,5 @@ enum QRCodeFactory {
         return UIImage(cgImage: cgImage)
     }
 }
+
+#endif
