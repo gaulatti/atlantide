@@ -17,6 +17,10 @@ on:
     types: [created]
   workflow_dispatch:
     inputs:
+      base_sha:
+        description: Commit the candidate sits on, sent by Leonardo's candidate CI; the coverage base of a manual run
+        type: string
+        required: false
       pull_request:
         description: PR number to reassess without executing contributor code; empty runs verification
         type: string
@@ -84,9 +88,9 @@ jobs:
         id: base
         if: *verify-code
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base_sha }}
         run: |
-          # A manual run has no base revision. Say so and output nothing: the baseline steps skip and
+          # A manual run without the base_sha input has no base revision. Say so and output nothing: the baseline steps skip and
           # the coverage step then receives no base ref, which selects the stricter exact gate.
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && ! [[ "$BASE_SHA" =~ ^0{40}$ ]]; then
             echo "sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
@@ -182,9 +186,9 @@ jobs:
         id: base
         if: *verify-code
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base_sha }}
         run: |
-          # A manual run has no base revision. Say so and output nothing: the baseline steps skip and
+          # A manual run without the base_sha input has no base revision. Say so and output nothing: the baseline steps skip and
           # the coverage step then receives no base ref, which selects the stricter exact gate.
           if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && ! [[ "$BASE_SHA" =~ ^0{40}$ ]]; then
             echo "sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
