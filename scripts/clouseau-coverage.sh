@@ -11,6 +11,9 @@
 # rather than silently passing. This is a deliberate approximation of its executable lines; it is
 # applied identically to the base and the pull request, so the regression comparison stays exact.
 # llvm-cov's lcov has no BRDA records, so only lines are measured, never branches.
+# llvm-cov can write a `DA` hit count past 2^53-1, which the Clouseau gate rejects ("LCOV numbers
+# must be nonnegative safe integers"). Such counts are clamped to 9007199254740991: the line stays
+# covered and every other field is left as llvm-cov wrote it.
 set -eu
 root=$(CDPATH= cd -- "${1:-$(dirname -- "$0")/..}" && pwd -P)
 cd "$root"
@@ -22,7 +25,10 @@ xcrun llvm-cov export -format=lcov \
   -instr-profile="$bin/codecov/default.profdata" \
   "$bin/AtlantideResilienceTests.xctest/Contents/MacOS/AtlantideResilienceTests" \
   $(cat coverage/swift-sources.txt) \
-  | sed "s#^SF:$root/#SF:#" > coverage/llvm.lcov
+  | sed "s#^SF:$root/#SF:#" \
+  | awk -F, -v OFS=, -v max=9007199254740991 '
+      /^DA:/ && $2 ~ /^[0-9]+$/ && (length($2) > length(max) || (length($2) == length(max) && $2 "" > max "")) { $2 = max }
+      { print }' > coverage/llvm.lcov
 while IFS= read -r file; do
   grep -qx "SF:$file" coverage/llvm.lcov && continue
   {
