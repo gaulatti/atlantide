@@ -70,6 +70,8 @@ struct PlaybackPresentation: Equatable {
     var failedStreamName: String? = nil
     /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
     var isReconnecting: Bool = false
+    /// Structured now-playing metadata from the stream, when it carries any.
+    var nowPlaying: NowPlaying? = nil
 }
 
 @MainActor
@@ -962,6 +964,8 @@ final class PlayerController: NSObject, ObservableObject {
     private var stallWatchdog = StreamStallWatchdog(clock: { ProcessInfo.processInfo.systemUptime })
     private var stallTimer: Timer?
     private var videoOutput: AVPlayerItemVideoOutput?
+    /// Held here because the metadata output keeps its delegate only weakly.
+    private var metadataCollector: NowPlayingCollector?
     private var hasPlayedSinceStart = false
 
     // DVR auto-show tracking
@@ -1035,6 +1039,7 @@ final class PlayerController: NSObject, ObservableObject {
         stopWatchdog()
         stallWatchdog.reset()
         videoOutput = nil
+        metadataCollector = nil
         hasPlayedSinceStart = false
         removeTimeObserver()
         updateTask?.cancel()
@@ -1323,14 +1328,22 @@ final class PlayerController: NSObject, ObservableObject {
             "event=buffer_profile viewport=single layout=single physicalMemoryMB=\(self.bufferProfile.physicalMemoryMB) lowMemory=\(self.bufferProfile.lowMemory) preferredSeconds=\(self.bufferProfile.preferredForwardDuration) maximumSeconds=\(self.bufferProfile.maximumDuration)"
         )
 
-        let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
-            guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
-            self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
-        item.add(metadataOutput)
+        let collector = NowPlayingCollector(
+            onStreamTitle: { [weak self] title in
+                guard let self else { return }
+                guard var presentation = self.currentPresentation else { return }
+                presentation.streamTitle = title
+                self.currentPresentation = presentation
+            },
+            onNowPlaying: { [weak self] nowPlaying in
+                guard let self else { return }
+                guard var presentation = self.currentPresentation else { return }
+                presentation.nowPlaying = nowPlaying
+                self.currentPresentation = presentation
+            }
+        )
+        metadataCollector = collector
+        item.add(collector.output)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
         item.add(frameProbe)
@@ -2130,32 +2143,6 @@ final class PlayerController: NSObject, ObservableObject {
         qualityTier -= 1
         lastTierChangeAt = now
         playerLog.log("maybeUpgradeQuality: upgraded to tier \(self.qualityTier)")
-    }
-}
-
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
-
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
-    }
-
-    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
     }
 }
 
