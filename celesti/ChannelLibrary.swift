@@ -54,6 +54,24 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    /// Palazzo now-playing document for this channel. Lenient: a value that is not a string,
+    /// or not an http or https URL, reads as nil and does not fail the channel.
+    let nowPlayingUrl: URL?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, tvgName, tvgLogo, streamUrl, groupTitle, medium, nowPlayingUrl
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        tvgName = try container.decode(String.self, forKey: .tvgName)
+        tvgLogo = try container.decodeIfPresent(String.self, forKey: .tvgLogo)
+        streamUrl = try container.decode(String.self, forKey: .streamUrl)
+        groupTitle = try container.decodeIfPresent(String.self, forKey: .groupTitle)
+        medium = try container.decode(CelestiChannelMedium.self, forKey: .medium)
+        nowPlayingUrl = webURL(try? container.decodeIfPresent(String.self, forKey: .nowPlayingUrl))
+    }
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")
@@ -84,6 +102,9 @@ nonisolated struct URLSessionChannelLibraryHTTPClient: ChannelLibraryHTTPClient 
 final class ChannelLibraryService {
     private let endpoint: URL
     private let client: any ChannelLibraryHTTPClient
+    /// `nowPlayingUrl` of every channel seen so far, by channel ID; a stored nil means it has none.
+    /// Kept here because a remote play command names only the channel, with no group open.
+    private var nowPlayingURLs: [String: URL?] = [:]
 
     init(
         endpoint: URL = CelestiAPIConfiguration.endpoint("channel-groups/for-device"),
@@ -133,6 +154,41 @@ final class ChannelLibraryService {
                 throw URLError(.badURL)
             }
         }
+        for channel in result.data {
+            nowPlayingURLs.updateValue(channel.nowPlayingUrl, forKey: channel.id)
+        }
         return CelestiChannelGroup(id: group.id, name: group.name, channels: result.data, total: result.total)
+    }
+
+    /// The Palazzo now-playing URL of a channel. Answers from the pages already loaded; otherwise
+    /// reads the device's groups, at most `maxPages` pages, until the channel turns up.
+    func nowPlayingURL(deviceID: String, channelID: String, maxPages: Int = 50) async -> URL? {
+        if let known = nowPlayingURLs[channelID] { return known }
+        guard let groups = try? await groupSummaries(deviceID: deviceID) else { return nil }
+        var pagesLeft = maxPages
+        var searchedEverything = true
+        for group in groups where group.channelCount > 0 {
+            var page = 1
+            var seen = 0
+            var total = 1
+            while seen < total {
+                guard pagesLeft > 0, !Task.isCancelled,
+                      let next = try? await channels(deviceID: deviceID, group: group, page: page) else {
+                    searchedEverything = false
+                    break
+                }
+                pagesLeft -= 1
+                if let known = nowPlayingURLs[channelID] { return known }
+                guard !next.channels.isEmpty else { break }
+                seen += next.channels.count
+                total = next.total
+                page += 1
+            }
+        }
+        // Remember a channel that is in no group, but not one a failure or the limit may have hidden.
+        if searchedEverything {
+            nowPlayingURLs.updateValue(nil, forKey: channelID)
+        }
+        return nil
     }
 }

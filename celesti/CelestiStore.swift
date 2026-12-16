@@ -60,6 +60,9 @@ struct PlaybackPresentation: Equatable {
     var source: PlaybackSource
     var radioName: String?
     var streamTitle: String?
+    var artist: String? = nil
+    var album: String? = nil
+    var coverURL: URL? = nil
     var isAudioOnly: Bool
     var isBuffering: Bool
     var isPaused: Bool = false
@@ -267,6 +270,15 @@ final class CelestiAppModel: ObservableObject {
             channelGroupsError = error.localizedDescription
         }
         channelGroupsLoading = false
+    }
+
+    /// Looks up a channel's Palazzo now-playing URL in the channel library. It does not depend on
+    /// the active group, which a remote play command closes.
+    private func nowPlayingURLSource(channelID: String?) -> NowPlayingURLSource? {
+        guard let channelID else { return nil }
+        let library = channelLibraryService
+        let deviceID = deviceId
+        return { await library.nowPlayingURL(deviceID: deviceID, channelID: channelID) }
     }
 
     func selectLiveChannel(_ channel: CelestiChannel) {
@@ -600,7 +612,8 @@ final class CelestiAppModel: ObservableObject {
                     urlString: url,
                     radioName: command.name ?? command.title,
                     channelID: command.channelId,
-                    medium: command.medium ?? .automatic
+                    medium: command.medium ?? .automatic,
+                    nowPlayingURL: nowPlayingURLSource(channelID: command.channelId)
                 )
             }
         case "stop":
@@ -964,6 +977,13 @@ final class PlayerController: NSObject, ObservableObject {
     private var videoOutput: AVPlayerItemVideoOutput?
     private var hasPlayedSinceStart = false
 
+    // Now playing: the stream's timed metadata, merged with the channel's Palazzo document
+    private let nowPlayingSession = NowPlayingSession(reportFailure: { error in
+        playerLog.error("now playing document unavailable: \(error.localizedDescription, privacy: .public)")
+    })
+    // AVPlayerItemMetadataOutput holds its delegate weakly, so the player keeps the collector alive.
+    private var metadataCollector: NowPlayingMetadataCollector?
+
     // DVR auto-show tracking
     private var lastKnownTime: Double = 0
     private var lastKnownBuffering: Bool = false
@@ -1004,7 +1024,8 @@ final class PlayerController: NSObject, ObservableObject {
         urlString: String,
         radioName: String?,
         channelID: String?,
-        medium: CelestiChannelMedium
+        medium: CelestiChannelMedium,
+        nowPlayingURL: NowPlayingURLSource? = nil
     ) async {
         playerLog.log("playStream called: url=\(urlString, privacy: .public) name=\(radioName ?? "nil", privacy: .public)")
         if PlaybackCommandPolicy.isDuplicate(
@@ -1022,7 +1043,8 @@ final class PlayerController: NSObject, ObservableObject {
             radioName: radioName,
             source: .remoteCommand,
             channelID: channelID,
-            medium: medium
+            medium: medium,
+            nowPlayingURL: nowPlayingURL
         )
     }
 
@@ -1046,6 +1068,8 @@ final class PlayerController: NSObject, ObservableObject {
         recoveryTask = nil
         offlineProbeTask?.cancel()
         offlineProbeTask = nil
+        nowPlayingSession.end()
+        metadataCollector = nil
 
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
@@ -1235,6 +1259,7 @@ final class PlayerController: NSObject, ObservableObject {
         source: PlaybackSource,
         channelID: String?,
         medium: CelestiChannelMedium,
+        nowPlayingURL: NowPlayingURLSource? = nil,
         restoringRecoveryAttempt: Int? = nil,
         restoringOfflineProbeCount: Int? = nil
     ) async {
@@ -1259,6 +1284,11 @@ final class PlayerController: NSObject, ObservableObject {
         currentSource = source
         currentChannelID = channelID
         currentMedium = medium
+        let nowPlayingPlayback = nowPlayingSession.begin(
+            streamURL: inputURL,
+            channelID: channelID,
+            documentURL: nowPlayingURL
+        )
         playbackWasExplicitlyPaused = false
         currentRadioName = radioName
         qualityTier = 3
@@ -1323,14 +1353,11 @@ final class PlayerController: NSObject, ObservableObject {
             "event=buffer_profile viewport=single layout=single physicalMemoryMB=\(self.bufferProfile.physicalMemoryMB) lowMemory=\(self.bufferProfile.lowMemory) preferredSeconds=\(self.bufferProfile.preferredForwardDuration) maximumSeconds=\(self.bufferProfile.maximumDuration)"
         )
 
-        let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
-            guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
-            self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
-        item.add(metadataOutput)
+        let collector = NowPlayingMetadataCollector { [weak self] result in
+            self?.applyStreamMetadata(result, for: nowPlayingPlayback)
+        }
+        metadataCollector = collector
+        item.addNowPlayingMetadataOutput(reportingTo: collector)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
         item.add(frameProbe)
@@ -2032,6 +2059,10 @@ final class PlayerController: NSObject, ObservableObject {
             let assetOptions: [String: Any]? = ["AVURLAssetHTTPHeaderFieldsKey": headers]
             let asset = AVURLAsset(url: url, options: assetOptions)
             let item = AVPlayerItem(asset: asset)
+            // The same playback goes on, so its collector keeps reporting song changes.
+            if let metadataCollector {
+                item.addNowPlayingMetadataOutput(reportingTo: metadataCollector)
+            }
             let resumeTime = player.currentTime()
 
             player.replaceCurrentItem(with: item)
@@ -2083,6 +2114,8 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         stopWatchdog()
+        // The player item goes away below, so its song must leave Control Center too.
+        nowPlayingSession.end()
         ksCoordinator?.resetPlayer()
         ksCoordinator = nil
         player.pause()
@@ -2122,6 +2155,22 @@ final class PlayerController: NSObject, ObservableObject {
         }
     }
 
+    /// Stream metadata arrived. The session drops it when its playback has ended or been replaced.
+    private func applyStreamMetadata(_ result: NowPlayingParseResult, for playback: NowPlayingSession.Playback) {
+        nowPlayingSession.receive(
+            result,
+            for: playback,
+            onStreamTitle: { streamTitle in
+                currentPresentation?.streamTitle = streamTitle
+            },
+            onSong: { [weak self] song in
+                self?.currentPresentation?.artist = song.artist
+                self?.currentPresentation?.album = song.album
+                self?.currentPresentation?.coverURL = song.coverURL
+            }
+        )
+    }
+
     private func maybeUpgradeQuality() {
         guard qualityTier > 1 else { return }
         let now = Date()
@@ -2133,27 +2182,21 @@ final class PlayerController: NSObject, ObservableObject {
     }
 }
 
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
+private final class NowPlayingMetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    private let onMetadata: (NowPlayingParseResult) -> Void
 
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
+    init(onMetadata: @escaping (NowPlayingParseResult) -> Void) {
+        self.onMetadata = onMetadata
     }
 
     func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
+        let items = groups.flatMap(\.items)
+        guard !items.isEmpty else { return }
 
         Task {
-            let title = try? await firstItem.load(.stringValue)
+            let result = await NowPlayingParser.parse(items)
             await MainActor.run {
-                self.onTitle(title)
+                self.onMetadata(result)
             }
         }
     }
