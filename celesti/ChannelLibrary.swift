@@ -54,6 +54,34 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    var nowPlayingUrl: URL? = nil
+}
+
+extension CelestiChannel {
+    private enum CodingKeys: String, CodingKey {
+        case id, tvgName, tvgLogo, streamUrl, groupTitle, medium, nowPlayingUrl
+    }
+
+    /// Decodes every field as before; `nowPlayingUrl` is lenient: a missing, null, malformed or
+    /// non-http(s) value yields nil instead of failing the channel.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        tvgName = try container.decode(String.self, forKey: .tvgName)
+        tvgLogo = try container.decodeIfPresent(String.self, forKey: .tvgLogo)
+        streamUrl = try container.decode(String.self, forKey: .streamUrl)
+        groupTitle = try container.decodeIfPresent(String.self, forKey: .groupTitle)
+        medium = try container.decode(CelestiChannelMedium.self, forKey: .medium)
+        let rawNowPlayingUrl = try? container.decodeIfPresent(String.self, forKey: .nowPlayingUrl)
+        nowPlayingUrl = rawNowPlayingUrl.flatMap { text -> URL? in
+            guard let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                return nil
+            }
+            return url
+        }
+    }
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")

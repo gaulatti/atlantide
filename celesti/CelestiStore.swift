@@ -70,6 +70,8 @@ struct PlaybackPresentation: Equatable {
     var failedStreamName: String? = nil
     /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
     var isReconnecting: Bool = false
+    /// Artist, title, album and cover parsed from the stream's timed metadata.
+    var nowPlaying: NowPlaying? = nil
 }
 
 @MainActor
@@ -122,6 +124,8 @@ final class CelestiAppModel: ObservableObject {
     private var registrationTask: Task<Void, Never>?
     private var activeChannelGroupSummary: CelestiChannelGroupSummary?
     private var activeChannelGroupPage = 0
+    /// Now-playing document URLs of the channels loaded so far; remote commands carry only the id.
+    private var nowPlayingURLs: [String: URL] = [:]
     private var liveChannelPlaybackState: ChannelViewingPlaybackState = .stopped
     private var applicationIsActive = false
     private var channelGroupsRefreshGeneration = 0
@@ -138,6 +142,9 @@ final class CelestiAppModel: ObservableObject {
         } catch {
             self.channelViewingRuntime = nil
             log.fault("Viewing history initialization failed; persistence is unavailable")
+        }
+        self.playerController.nowPlayingURL = { [weak self] channelID in
+            self?.nowPlayingURLs[channelID]
         }
         self.playerController.onPresentationChanged = { [weak self] presentation in
             self?.playback = presentation
@@ -257,6 +264,7 @@ final class CelestiAppModel: ObservableObject {
                 page: 1
             )
             guard let first = group.channels.first else { throw URLError(.zeroByteResource) }
+            rememberNowPlayingURLs(of: group.channels)
             playerController.stop()
             activeChannelGroupSummary = summary
             activeChannelGroupPage = 1
@@ -267,6 +275,12 @@ final class CelestiAppModel: ObservableObject {
             channelGroupsError = error.localizedDescription
         }
         channelGroupsLoading = false
+    }
+
+    private func rememberNowPlayingURLs(of channels: [CelestiChannel]) {
+        for channel in channels {
+            nowPlayingURLs[channel.id] = channel.nowPlayingUrl
+        }
     }
 
     func selectLiveChannel(_ channel: CelestiChannel) {
@@ -345,6 +359,7 @@ final class CelestiAppModel: ObservableObject {
                 )
                 guard self.activeChannelGroupSummary?.id == summary.id,
                       let current = self.activeChannelGroup else { return }
+                self.rememberNowPlayingURLs(of: next.channels)
                 self.activeChannelGroup = current.appendingPage(next)
                 self.activeChannelGroupPage = nextPage
             } catch {
@@ -963,6 +978,14 @@ final class PlayerController: NSObject, ObservableObject {
     private var stallTimer: Timer?
     private var videoOutput: AVPlayerItemVideoOutput?
     private var hasPlayedSinceStart = false
+    /// Retained while its item plays: the metadata output holds its delegate weakly.
+    private var nowPlayingSession: NowPlayingSession?
+    /// The Palazzo now-playing document URL of a channel, when it has one.
+    var nowPlayingURL: (String) -> URL? = { _ in nil }
+    private let nowPlayingPublisher = NowPlayingInfoPublisher(
+        sink: MediaPlayerNowPlayingInfoSink(),
+        artwork: URLSessionNowPlayingArtworkLoader()
+    )
 
     // DVR auto-show tracking
     private var lastKnownTime: Double = 0
@@ -1026,6 +1049,36 @@ final class PlayerController: NSObject, ObservableObject {
         )
     }
 
+    /// Follows the timed metadata of a new item; results of an earlier item are no longer applied.
+    private func followTimedMetadata(of item: AVPlayerItem) {
+        nowPlayingSession?.invalidate()
+        let session = NowPlayingSession(
+            documentURL: currentChannelID.flatMap(nowPlayingURL),
+            client: NowPlayingClient(),
+            onTitle: { [weak self] title in
+                guard let self else { return }
+                guard var presentation = self.currentPresentation else { return }
+                presentation.streamTitle = title
+                self.currentPresentation = presentation
+            },
+            onNowPlaying: { [weak self] nowPlaying in
+                guard let self else { return }
+                guard var presentation = self.currentPresentation else { return }
+                presentation.nowPlaying = nowPlaying
+                self.currentPresentation = presentation
+                self.nowPlayingPublisher.publish(nowPlaying)
+            }
+        )
+        nowPlayingSession = session
+        item.add(session.output)
+    }
+
+    private func endNowPlaying() {
+        nowPlayingSession?.invalidate()
+        nowPlayingSession = nil
+        nowPlayingPublisher.clear()
+    }
+
     func stop() {
         playerLog.log("stop called")
         playbackRequestArbiter.invalidate()
@@ -1034,6 +1087,7 @@ final class PlayerController: NSObject, ObservableObject {
         let hadPlayback = currentSource != nil || player.currentItem != nil || isUsingKSPlayer
         stopWatchdog()
         stallWatchdog.reset()
+        endNowPlaying()
         videoOutput = nil
         hasPlayedSinceStart = false
         removeTimeObserver()
@@ -1323,14 +1377,7 @@ final class PlayerController: NSObject, ObservableObject {
             "event=buffer_profile viewport=single layout=single physicalMemoryMB=\(self.bufferProfile.physicalMemoryMB) lowMemory=\(self.bufferProfile.lowMemory) preferredSeconds=\(self.bufferProfile.preferredForwardDuration) maximumSeconds=\(self.bufferProfile.maximumDuration)"
         )
 
-        let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
-            guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
-            self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
-        item.add(metadataOutput)
+        followTimedMetadata(of: item)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
         item.add(frameProbe)
@@ -2034,6 +2081,7 @@ final class PlayerController: NSObject, ObservableObject {
             let item = AVPlayerItem(asset: asset)
             let resumeTime = player.currentTime()
 
+            followTimedMetadata(of: item)
             player.replaceCurrentItem(with: item)
             if resumeTime.seconds.isFinite && resumeTime.seconds > 0 {
                 player.seek(to: resumeTime)
@@ -2090,6 +2138,7 @@ final class PlayerController: NSObject, ObservableObject {
         isUsingKSPlayer = false
         recoveryAttempt = 0
         UIApplication.shared.isIdleTimerDisabled = PlaybackIdleTimerPolicy.isDisabled(for: .offlineProbe)
+        endNowPlaying()
         currentPresentation = PlaybackPresentation(
             source: currentSource ?? .remoteCommand,
             radioName: currentRadioName,
@@ -2130,32 +2179,6 @@ final class PlayerController: NSObject, ObservableObject {
         qualityTier -= 1
         lastTierChangeAt = now
         playerLog.log("maybeUpgradeQuality: upgraded to tier \(self.qualityTier)")
-    }
-}
-
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
-
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
-    }
-
-    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
     }
 }
 
