@@ -108,6 +108,7 @@ final class CelestiAppModel: ObservableObject {
     let playerController: PlayerController
     let quadPlayerController: QuadPlayerController
     let emergencyPlayerController: EmergencyPlayerController
+    let nowPlaying = NowPlayingController()
     private let channelViewingRuntime: ChannelViewingRuntime?
 
     @Published var layoutMode: LayoutMode = .single
@@ -122,7 +123,7 @@ final class CelestiAppModel: ObservableObject {
     private var registrationTask: Task<Void, Never>?
     private var activeChannelGroupSummary: CelestiChannelGroupSummary?
     private var activeChannelGroupPage = 0
-    private var liveChannelPlaybackState: ChannelViewingPlaybackState = .stopped
+    private var liveChannelPlaybackState: ChannelViewingPlaybackState = .stopped { didSet { nowPlaying.playbackChanged(liveChannelPlaybackState) } }
     private var applicationIsActive = false
     private var channelGroupsRefreshGeneration = 0
     private var started = false
@@ -273,6 +274,7 @@ final class CelestiAppModel: ObservableObject {
         liveChannelPlaybackState = .starting
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
+        nowPlaying.select(channelID: channel.id, nowPlayingURL: channel.nowPlayingURL)
         TelemetryReporter.shared.setActiveChannel(channel.id)
     }
 

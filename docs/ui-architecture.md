@@ -98,6 +98,19 @@ buffering, pause, failure, channel exit, and app inactivity release the idle
 timer. Background radio audio remains allowed by Sabella's audio-session policy;
 it does not keep the TV display awake.
 
+A live channel whose Mattone payload carries an optional `nowPlayingUrl` (decoded
+leniently: a wrongly typed or non-HTTP(S) value reads as absent) gets Palazzo's
+now-playing v1 document. `NowPlayingController` follows the selected channel and its playback state (`playbackChanged`):
+`NowPlayingDocumentSession` subscribes to `<base>/now-playing/events` with
+`URLSession.bytes`, where `<base>` is the directory of the `nowPlayingUrl`. If that
+stream fails or ends, the session polls the JSON every 10 s, and only while the
+channel reports `.playing`. The document wins for cover and album wherever it has
+a value. The stream metadata wins for title, artist and playback ID; each field
+falls back to the other source when its preferred source has none. A channel
+without `nowPlayingUrl` makes no request. Leaving the live channel clears the
+details. The stream's own metadata (gaulatti/atlantide#45-1) and presenting the
+details (#45-3) are separate items.
+
 Leaving on-device group playback first waits for queued viewing events, converts
 any automatic retry loop into one bounded delivery attempt, and serializes that
 attempt with the durable outbox. A retryable failure remains persisted for the

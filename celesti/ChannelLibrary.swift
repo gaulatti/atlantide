@@ -54,6 +54,31 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    /// Mattone's optional now-playing document for this channel, as sent. Use `nowPlayingURL`.
+    let nowPlayingUrl: String?
+
+    /// The document URL when Mattone sent a usable HTTP(S) one; otherwise nil, and the channel uses stream metadata only.
+    var nowPlayingURL: URL? {
+        NowPlayingURL.httpURL(nowPlayingUrl)
+    }
+}
+
+extension CelestiChannel {
+    private enum CodingKeys: String, CodingKey {
+        case id, tvgName, tvgLogo, streamUrl, groupTitle, medium, nowPlayingUrl
+    }
+
+    /// Decodes `nowPlayingUrl` leniently: a value of the wrong type reads as absent instead of failing the whole page.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        tvgName = try container.decode(String.self, forKey: .tvgName)
+        tvgLogo = try container.decodeIfPresent(String.self, forKey: .tvgLogo)
+        streamUrl = try container.decode(String.self, forKey: .streamUrl)
+        groupTitle = try container.decodeIfPresent(String.self, forKey: .groupTitle)
+        medium = try container.decode(CelestiChannelMedium.self, forKey: .medium)
+        nowPlayingUrl = try? container.decodeIfPresent(String.self, forKey: .nowPlayingUrl)
+    }
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")
