@@ -98,9 +98,17 @@ final class CelestiAppModel: ObservableObject {
                 liveChannelPlaybackState = .stopped
                 UIApplication.shared.isIdleTimerDisabled = false
             }
+            if nowPlayingController.channelGroupChanged(
+                hadGroup: oldValue != nil,
+                hasGroup: activeChannelGroup != nil
+            ) {
+                nowPlayingAlbumCover = nil
+            }
         }
     }
     @Published var selectedChannelID: String?
+    /// Album and cover from the selected channel's now-playing document; nil when none is subscribed.
+    @Published private(set) var nowPlayingAlbumCover: NowPlayingAlbumCover?
     @Published var channelGuideVisible = false
     @Published private(set) var channelGuideLoadingMore = false
 
@@ -114,6 +122,9 @@ final class CelestiAppModel: ObservableObject {
 
     private let registrationService = RegistrationService()
     private let channelLibraryService = ChannelLibraryService()
+    private lazy var nowPlayingController = NowPlayingController(onUpdate: { [weak self] albumCover in
+        self?.nowPlayingAlbumCover = albumCover
+    })
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     @Published var deviceControlsPresented = false
@@ -273,6 +284,8 @@ final class CelestiAppModel: ObservableObject {
         liveChannelPlaybackState = .starting
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
+        nowPlayingAlbumCover = nil
+        nowPlayingController.start(nowPlayingURL: channel.nowPlayingUrl)
         TelemetryReporter.shared.setActiveChannel(channel.id)
     }
 
@@ -287,6 +300,12 @@ final class CelestiAppModel: ObservableObject {
         }
         guard activeChannelGroup != nil, activity.channelID == selectedChannelID else { return }
         liveChannelPlaybackState = state
+        if state == .stopped {
+            nowPlayingController.stop()
+            nowPlayingAlbumCover = nil
+        } else {
+            nowPlayingController.playbackChanged(isPlaying: state == .playing)
+        }
         updateLiveChannelIdleTimer()
         channelViewingRuntime?.receive(
             ChannelViewingPlaybackEvent(
