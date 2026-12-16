@@ -11,6 +11,11 @@
 # rather than silently passing. This is a deliberate approximation of its executable lines; it is
 # applied identically to the base and the pull request, so the regression comparison stays exact.
 # llvm-cov's lcov has no BRDA records, so only lines are measured, never branches.
+#
+# llvm-cov can report a wrapped 64-bit counter as a `DA` hit count (measured: `DA:140,18446744073709551614`
+# in celesti/StreamStallWatchdog.swift). The Clouseau coverage gate rejects any LCOV number past
+# JavaScript's safe-integer range, so such a hit count is clamped to 9007199254740991. The line still
+# counts as covered, which is how newer gates read it too.
 set -eu
 root=$(CDPATH= cd -- "${1:-$(dirname -- "$0")/..}" && pwd -P)
 cd "$root"
@@ -22,7 +27,10 @@ xcrun llvm-cov export -format=lcov \
   -instr-profile="$bin/codecov/default.profdata" \
   "$bin/AtlantideResilienceTests.xctest/Contents/MacOS/AtlantideResilienceTests" \
   $(cat coverage/swift-sources.txt) \
-  | sed "s#^SF:$root/#SF:#" > coverage/llvm.lcov
+  | sed "s#^SF:$root/#SF:#" \
+  | awk -F, -v OFS=, -v max=9007199254740991 '/^DA:/ && $2 ~ /^[0-9]+$/ &&
+      (length($2) > length(max) || length($2) == length(max) && ($2 "") > (max "")) { $2 = max } 1' \
+  > coverage/llvm.lcov
 while IFS= read -r file; do
   grep -qx "SF:$file" coverage/llvm.lcov && continue
   {
