@@ -153,6 +153,26 @@ position-only `frozen_playback` recovery is replaced by this watchdog; its
 buffering-stall recovery and offline probes are unchanged. A restart there
 re-resolves and prepares the same URL again.
 
+## Stream now-playing metadata
+
+The single-player view attaches an `AVPlayerItemMetadataOutput` to its AVPlayer item. Its delegate
+gives every batch of `AVTimedMetadataGroup` items to `NowPlayingParser` (in the tested package), which
+returns `NowPlaying(title, artist, album, coverURL, playbackId)`, or nothing when the batch holds no
+readable field:
+
+- ID3: `id3/TIT2` (title), `id3/TPE1` (artist), `id3/TALB` (album), `id3/WXXX` with description
+  `cover` (cover URL) and `id3/TXXX` with description `palazzo_playback_id` (playback id). A user
+  frame's description is read from the item's `info` extra attribute.
+- ICY: `icy/StreamTitle`, or the `title` common key on a progressive stream that has no ID3 title
+  frame. The text is split on the first ` - ` into artist and title; text without a separator, or
+  with an empty side, stays whole as the title.
+- Common keys `title`, `artist`, `albumName` and `artwork` (a URL string) fill what the sources
+  above leave empty. ID3 frames win over ICY text, and ICY text over common keys.
+
+Blank values are ignored. The result is stored in `PlaybackPresentation.nowPlaying`, and
+`streamTitle` is kept for compatibility, set to the parsed title. It replaces `MetadataCollector`,
+which kept only the first title item.
+
 ## Command connection and playback commands
 
 The device keeps one server-sent-events connection to Mattone for its commands. Mattone re-sends a

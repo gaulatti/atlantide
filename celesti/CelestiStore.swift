@@ -70,6 +70,8 @@ struct PlaybackPresentation: Equatable {
     var failedStreamName: String? = nil
     /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
     var isReconnecting: Bool = false
+    /// What the stream reports as playing now, read by `NowPlayingParser` (#45-1).
+    var nowPlaying: NowPlaying? = nil
 }
 
 @MainActor
@@ -1324,10 +1326,11 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
+        metadataOutput.setDelegate(NowPlayingMetadataDelegate { [weak self] nowPlaying in
             guard let self else { return }
             guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
+            presentation.nowPlaying = nowPlaying
+            presentation.streamTitle = nowPlaying.title
             self.currentPresentation = presentation
         }, queue: DispatchQueue.main)
         item.add(metadataOutput)
@@ -2133,27 +2136,19 @@ final class PlayerController: NSObject, ObservableObject {
     }
 }
 
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
+/// Hands the timed metadata of a player item to `NowPlayingParser` and reports what it reads (#45-1).
+private final class NowPlayingMetadataDelegate: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    private let onNowPlaying: (NowPlaying) -> Void
 
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
+    init(onNowPlaying: @escaping (NowPlaying) -> Void) {
+        self.onNowPlaying = onNowPlaying
     }
 
     func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
         Task {
-            let title = try? await firstItem.load(.stringValue)
+            guard let nowPlaying = await NowPlayingParser.read(groups) else { return }
             await MainActor.run {
-                self.onTitle(title)
+                self.onNowPlaying(nowPlaying)
             }
         }
     }
