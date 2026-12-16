@@ -96,6 +96,7 @@ final class CelestiAppModel: ObservableObject {
             }
             if oldValue != nil, activeChannelGroup == nil {
                 liveChannelPlaybackState = .stopped
+                nowPlayingController.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
@@ -114,6 +115,7 @@ final class CelestiAppModel: ObservableObject {
 
     private let registrationService = RegistrationService()
     private let channelLibraryService = ChannelLibraryService()
+    private let nowPlayingController = NowPlayingController()
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     @Published var deviceControlsPresented = false
@@ -273,6 +275,7 @@ final class CelestiAppModel: ObservableObject {
         liveChannelPlaybackState = .starting
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
+        nowPlayingController.select(nowPlayingURL: channel.nowPlayingUrl)
         TelemetryReporter.shared.setActiveChannel(channel.id)
     }
 
@@ -287,6 +290,7 @@ final class CelestiAppModel: ObservableObject {
         }
         guard activeChannelGroup != nil, activity.channelID == selectedChannelID else { return }
         liveChannelPlaybackState = state
+        nowPlayingController.playbackChanged(to: state)
         updateLiveChannelIdleTimer()
         channelViewingRuntime?.receive(
             ChannelViewingPlaybackEvent(
