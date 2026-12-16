@@ -54,6 +54,28 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    /// Optional Mattone now-playing document. A missing, non-string, or non-HTTP(S) value decodes as nil.
+    let nowPlayingUrl: URL?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, tvgName, tvgLogo, streamUrl, groupTitle, medium, nowPlayingUrl
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        tvgName = try container.decode(String.self, forKey: .tvgName)
+        tvgLogo = try container.decodeIfPresent(String.self, forKey: .tvgLogo)
+        streamUrl = try container.decode(String.self, forKey: .streamUrl)
+        groupTitle = try container.decodeIfPresent(String.self, forKey: .groupTitle)
+        medium = try container.decode(CelestiChannelMedium.self, forKey: .medium)
+        nowPlayingUrl = Self.httpURL(from: try? container.decodeIfPresent(String.self, forKey: .nowPlayingUrl))
+    }
+
+    static func httpURL(from text: String?) -> URL? {
+        guard let text, let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return nil }
+        return scheme == "http" || scheme == "https" ? url : nil
+    }
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")

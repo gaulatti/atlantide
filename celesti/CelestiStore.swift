@@ -96,6 +96,7 @@ final class CelestiAppModel: ObservableObject {
             }
             if oldValue != nil, activeChannelGroup == nil {
                 liveChannelPlaybackState = .stopped
+                nowPlayingController.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
@@ -103,12 +104,14 @@ final class CelestiAppModel: ObservableObject {
     @Published var selectedChannelID: String?
     @Published var channelGuideVisible = false
     @Published private(set) var channelGuideLoadingMore = false
+    @Published private(set) var nowPlaying: NowPlayingSnapshot?
 
     let deviceId: String
     let playerController: PlayerController
     let quadPlayerController: QuadPlayerController
     let emergencyPlayerController: EmergencyPlayerController
     private let channelViewingRuntime: ChannelViewingRuntime?
+    private let nowPlayingController = NowPlayingController()
 
     @Published var layoutMode: LayoutMode = .single
 
@@ -141,6 +144,9 @@ final class CelestiAppModel: ObservableObject {
         }
         self.playerController.onPresentationChanged = { [weak self] presentation in
             self?.playback = presentation
+        }
+        self.nowPlayingController.onChange = { [weak self] snapshot in
+            self?.nowPlaying = snapshot
         }
         self.playerController.onChannelViewingPlaybackChanged = { [weak self] event in
             self?.channelViewingRuntime?.receive(event)
@@ -273,6 +279,7 @@ final class CelestiAppModel: ObservableObject {
         liveChannelPlaybackState = .starting
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
+        nowPlayingController.select(nowPlayingURL: channel.nowPlayingUrl)
         TelemetryReporter.shared.setActiveChannel(channel.id)
     }
 
@@ -287,6 +294,10 @@ final class CelestiAppModel: ObservableObject {
         }
         guard activeChannelGroup != nil, activity.channelID == selectedChannelID else { return }
         liveChannelPlaybackState = state
+        nowPlayingController.setPlaying(state == .playing)
+        if state == .stopped {
+            nowPlayingController.stop()
+        }
         updateLiveChannelIdleTimer()
         channelViewingRuntime?.receive(
             ChannelViewingPlaybackEvent(
