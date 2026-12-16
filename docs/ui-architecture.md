@@ -24,6 +24,17 @@ Linear playback remains
 remote gestures. `SabellaTVLivePlayer` also routes raw MPEG-TS, DASH, and RTMP
 through Sabella's pinned KSPlayer/FFmpeg path, while HLS remains on AVPlayer;
 Atlantide supplies the authoritative stream URL without substituting a player.
+
+Now playing (gaulatti/atlantide#45): `NowPlayingParser` reads the song from the
+single-stream player item's timed metadata (ICY `StreamTitle` and ID3 frames
+`TIT2`, `TPE1`, `TALB`, `WXXX` cover, `TXXX` playback id). `NowPlayingClient` reads
+a channel's optional `nowPlayingUrl` (Palazzo now-playing v1) and merges it with
+the stream: the stream gives title and artist, the document gives cover and album.
+`NowPlayingInfoPublisher` publishes the song to `MPNowPlayingInfoCenter` and
+clears it on stop. Covers are fetched once per URL. Not yet wired: polling or SSE
+of `nowPlayingUrl` (the remote `play` command does not carry it) and passing artist
+and album into `SabellaTVSinglePlayback`.
+
 During playback entered through a channel group, the connected remote's
 Channel + / Channel - commands tune the next / previous channel in
 that group's Mattone order. Reaching the end of the loaded page asks Mattone

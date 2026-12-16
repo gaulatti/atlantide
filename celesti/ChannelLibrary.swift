@@ -54,6 +54,8 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    /// The channel's now-playing v1 document, when Mattone has one (gaulatti/atlantide#45).
+    var nowPlayingUrl: String? = nil
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")

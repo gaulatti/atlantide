@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import MediaPlayer
 import OSLog
 import Sabella
 import SwiftUI
@@ -70,6 +71,8 @@ struct PlaybackPresentation: Equatable {
     var failedStreamName: String? = nil
     /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
     var isReconnecting: Bool = false
+    /// The song from the stream's timed metadata (gaulatti/atlantide#45).
+    var nowPlaying: NowPlaying? = nil
 }
 
 @MainActor
@@ -919,6 +922,12 @@ final class PlayerController: NSObject, ObservableObject {
         }
     }
 
+    /// Control Center's now-playing info for the single player (gaulatti/atlantide#45).
+    private let nowPlayingInfo = NowPlayingInfoPublisher(
+        center: MPNowPlayingInfoCenter.default(),
+        artwork: NowPlayingArtworkCache(http: URLSessionNowPlayingHTTPClient())
+    )
+    private var metadataCollector: NowPlayingMetadataCollector?
     private var updateTask: Task<Void, Never>?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -1090,6 +1099,7 @@ final class PlayerController: NSObject, ObservableObject {
         failedStreamName = nil
         audioFallbackApplied = false
         currentPresentation = nil
+        nowPlayingInfo.clear()
 
         if hadPlayback {
             TelemetryReporter.shared.report(
@@ -1324,12 +1334,17 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
+        let metadataCollector = NowPlayingMetadataCollector { [weak self] song in
             guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
+            guard var presentation = self.currentPresentation, presentation.nowPlaying != song else { return }
+            presentation.nowPlaying = song
+            presentation.streamTitle = song.displayTitle
             self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
+            self.nowPlayingInfo.publish(song)
+        }
+        // The output holds its delegate weakly; the controller keeps the collector alive.
+        self.metadataCollector = metadataCollector
+        metadataOutput.setDelegate(metadataCollector, queue: DispatchQueue.main)
         item.add(metadataOutput)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
@@ -2090,6 +2105,7 @@ final class PlayerController: NSObject, ObservableObject {
         isUsingKSPlayer = false
         recoveryAttempt = 0
         UIApplication.shared.isIdleTimerDisabled = PlaybackIdleTimerPolicy.isDisabled(for: .offlineProbe)
+        nowPlayingInfo.clear()
         currentPresentation = PlaybackPresentation(
             source: currentSource ?? .remoteCommand,
             radioName: currentRadioName,
@@ -2133,28 +2149,20 @@ final class PlayerController: NSObject, ObservableObject {
     }
 }
 
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
+/// Reads the song from each timed metadata group: title, artist, album, cover and playback id (gaulatti/atlantide#45).
+private final class NowPlayingMetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
+    private let onNowPlaying: (NowPlaying) -> Void
 
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
+    init(onNowPlaying: @escaping (NowPlaying) -> Void) {
+        self.onNowPlaying = onNowPlaying
     }
 
     func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
+        let entries = NowPlayingParser.entries(from: groups.flatMap(\.items))
+        guard let song = NowPlayingParser.parse(entries) else { return }
 
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
+        Task { @MainActor in
+            self.onNowPlaying(song)
         }
     }
 }
