@@ -70,6 +70,8 @@ struct PlaybackPresentation: Equatable {
     var failedStreamName: String? = nil
     /// The stall watchdog is restarting the stream (the "Reconnecting…" badge).
     var isReconnecting: Bool = false
+    /// Now-playing fields announced in the stream's timed metadata (gaulatti/atlantide#45-1).
+    var nowPlaying: NowPlaying? = nil
 }
 
 @MainActor
@@ -963,6 +965,7 @@ final class PlayerController: NSObject, ObservableObject {
     private var stallTimer: Timer?
     private var videoOutput: AVPlayerItemVideoOutput?
     private var hasPlayedSinceStart = false
+    private let metadataReader = NowPlayingMetadataReader()
 
     // DVR auto-show tracking
     private var lastKnownTime: Double = 0
@@ -1035,6 +1038,7 @@ final class PlayerController: NSObject, ObservableObject {
         stopWatchdog()
         stallWatchdog.reset()
         videoOutput = nil
+        metadataReader.detach()
         hasPlayedSinceStart = false
         removeTimeObserver()
         updateTask?.cancel()
@@ -1323,14 +1327,7 @@ final class PlayerController: NSObject, ObservableObject {
             "event=buffer_profile viewport=single layout=single physicalMemoryMB=\(self.bufferProfile.physicalMemoryMB) lowMemory=\(self.bufferProfile.lowMemory) preferredSeconds=\(self.bufferProfile.preferredForwardDuration) maximumSeconds=\(self.bufferProfile.maximumDuration)"
         )
 
-        let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
-            guard let self else { return }
-            guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
-            self.currentPresentation = presentation
-        }, queue: DispatchQueue.main)
-        item.add(metadataOutput)
+        attachMetadataReader(to: item)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
         let frameProbe = AVPlayerItemVideoOutput.stallProbe()
         item.add(frameProbe)
@@ -1406,6 +1403,15 @@ final class PlayerController: NSObject, ObservableObject {
 
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = PlaybackIdleTimerPolicy.isDisabled(for: .playing)
+        }
+    }
+
+    private func attachMetadataReader(to item: AVPlayerItem) {
+        metadataReader.attach(to: item) { [weak self] result in
+            guard let self, var presentation = self.currentPresentation else { return }
+            result.apply(streamTitle: &presentation.streamTitle, nowPlaying: &presentation.nowPlaying)
+            guard presentation != self.currentPresentation else { return }
+            self.currentPresentation = presentation
         }
     }
 
@@ -2034,6 +2040,7 @@ final class PlayerController: NSObject, ObservableObject {
             let item = AVPlayerItem(asset: asset)
             let resumeTime = player.currentTime()
 
+            attachMetadataReader(to: item)
             player.replaceCurrentItem(with: item)
             if resumeTime.seconds.isFinite && resumeTime.seconds > 0 {
                 player.seek(to: resumeTime)
@@ -2083,6 +2090,7 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         stopWatchdog()
+        metadataReader.detach()
         ksCoordinator?.resetPlayer()
         ksCoordinator = nil
         player.pause()
@@ -2130,32 +2138,6 @@ final class PlayerController: NSObject, ObservableObject {
         qualityTier -= 1
         lastTierChangeAt = now
         playerLog.log("maybeUpgradeQuality: upgraded to tier \(self.qualityTier)")
-    }
-}
-
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
-
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
-    }
-
-    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
     }
 }
 
