@@ -36,6 +36,7 @@ let package = Package(
                 "DeviceControl.swift",
                 "DeviceCredential.swift",
                 "PlaybackResiliencePolicy.swift",
+                "NowPlayingParser.swift",
                 "StopCommandPolicy.swift",
                 "StreamStallWatchdog.swift",
             ]

@@ -60,6 +60,7 @@ struct PlaybackPresentation: Equatable {
     var source: PlaybackSource
     var radioName: String?
     var streamTitle: String?
+    var nowPlaying: NowPlaying? = nil
     var isAudioOnly: Bool
     var isBuffering: Bool
     var isPaused: Bool = false
@@ -1324,10 +1325,11 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
+        metadataOutput.setDelegate(MetadataCollector { [weak self] items, title, hasTitle in
             guard let self else { return }
             guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
+            NowPlayingParser.apply(items, rawTitle: title, hasTitle: hasTitle,
+                                   streamTitle: &presentation.streamTitle, nowPlaying: &presentation.nowPlaying)
             self.currentPresentation = presentation
         }, queue: DispatchQueue.main)
         item.add(metadataOutput)
@@ -2130,32 +2132,6 @@ final class PlayerController: NSObject, ObservableObject {
         qualityTier -= 1
         lastTierChangeAt = now
         playerLog.log("maybeUpgradeQuality: upgraded to tier \(self.qualityTier)")
-    }
-}
-
-private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
-
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
-    }
-
-    func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
-            .filter { item in
-                item.commonKey?.rawValue == "title" ||
-                item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
-            }
-
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
     }
 }
 
