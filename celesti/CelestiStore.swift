@@ -27,6 +27,7 @@ struct CelestiCommand: Decodable {
     let medium: CelestiChannelMedium?
     // Kept for compatibility with the short-lived Atlantide command shape.
     let mode: String?
+    let nowPlayingUrl: String?
 }
 
 struct CallsignPresentation: Equatable {
@@ -60,6 +61,7 @@ struct PlaybackPresentation: Equatable {
     var source: PlaybackSource
     var radioName: String?
     var streamTitle: String?
+    var nowPlaying: NowPlaying? = nil
     var isAudioOnly: Bool
     var isBuffering: Bool
     var isPaused: Bool = false
@@ -600,7 +602,8 @@ final class CelestiAppModel: ObservableObject {
                     urlString: url,
                     radioName: command.name ?? command.title,
                     channelID: command.channelId,
-                    medium: command.medium ?? .automatic
+                    medium: command.medium ?? .automatic,
+                    nowPlayingURL: command.nowPlayingUrl.flatMap(URL.init(string:))
                 )
             }
         case "stop":
@@ -930,6 +933,8 @@ final class PlayerController: NSObject, ObservableObject {
     private var playbackRequestArbiter = PlaybackRequestArbiter()
     private var currentRadioName: String?
     private var currentMedium: CelestiChannelMedium = .automatic
+    private var currentNowPlayingURL: URL?
+    private let nowPlayingPublisher = NowPlayingInfoPublisher()
     var currentURL: URL?
     private var originalURL: URL?
     private var currentM3U8File: URL?
@@ -1004,7 +1009,8 @@ final class PlayerController: NSObject, ObservableObject {
         urlString: String,
         radioName: String?,
         channelID: String?,
-        medium: CelestiChannelMedium
+        medium: CelestiChannelMedium,
+        nowPlayingURL: URL? = nil
     ) async {
         playerLog.log("playStream called: url=\(urlString, privacy: .public) name=\(radioName ?? "nil", privacy: .public)")
         if PlaybackCommandPolicy.isDuplicate(
@@ -1022,7 +1028,8 @@ final class PlayerController: NSObject, ObservableObject {
             radioName: radioName,
             source: .remoteCommand,
             channelID: channelID,
-            medium: medium
+            medium: medium,
+            nowPlayingURL: nowPlayingURL
         )
     }
 
@@ -1063,6 +1070,8 @@ final class PlayerController: NSObject, ObservableObject {
         player.replaceCurrentItem(with: nil)
         isUsingKSPlayer = false
         currentSource = nil
+        currentNowPlayingURL = nil
+        nowPlayingPublisher.clear()
         currentChannelID = nil
         playbackWasExplicitlyPaused = false
         lastChannelViewingEvent = nil
@@ -1236,7 +1245,8 @@ final class PlayerController: NSObject, ObservableObject {
         channelID: String?,
         medium: CelestiChannelMedium,
         restoringRecoveryAttempt: Int? = nil,
-        restoringOfflineProbeCount: Int? = nil
+        restoringOfflineProbeCount: Int? = nil,
+        nowPlayingURL: URL? = nil
     ) async {
         guard !Task.isCancelled else { return }
         guard let inputURL = URL(string: urlString) else {
@@ -1259,6 +1269,7 @@ final class PlayerController: NSObject, ObservableObject {
         currentSource = source
         currentChannelID = channelID
         currentMedium = medium
+        currentNowPlayingURL = nowPlayingURL
         playbackWasExplicitlyPaused = false
         currentRadioName = radioName
         qualityTier = 3
@@ -1324,11 +1335,33 @@ final class PlayerController: NSObject, ObservableObject {
         )
 
         let metadataOutput = AVPlayerItemMetadataOutput(identifiers: nil)
-        metadataOutput.setDelegate(MetadataCollector { [weak self] title in
+        metadataOutput.setDelegate(MetadataCollector { [weak self] title, nowPlaying in
             guard let self else { return }
             guard var presentation = self.currentPresentation else { return }
-            presentation.streamTitle = title
+            let snapshot = NowPlayingPresentationUpdate.apply(
+                streamTitle: title,
+                stream: nowPlaying,
+                document: nil,
+                to: NowPlayingPresentationSnapshot(streamTitle: presentation.streamTitle, nowPlaying: presentation.nowPlaying)
+            )
+            presentation.streamTitle = snapshot.streamTitle
+            presentation.nowPlaying = snapshot.nowPlaying
             self.currentPresentation = presentation
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var merged = self.currentPresentation?.nowPlaying
+                if let url = self.currentNowPlayingURL {
+                    do {
+                        let document = try await NowPlayingClient().fetch(nowPlayingUrl: url)?.nowPlaying
+                        merged = NowPlaying.merging(stream: merged, document: document) ?? merged
+                    }
+                    catch { /* Stream metadata remains available when the optional document is unavailable. */ }
+                }
+                guard var current = self.currentPresentation else { return }
+                current.nowPlaying = merged
+                self.currentPresentation = current
+                await self.nowPlayingPublisher.publish(merged)
+            }
         }, queue: DispatchQueue.main)
         item.add(metadataOutput)
         // Frames are only counted, never shown: the output lets the stall watchdog see a frozen picture.
@@ -1934,7 +1967,8 @@ final class PlayerController: NSObject, ObservableObject {
                 channelID: channelID,
                 medium: medium,
                 restoringRecoveryAttempt: attemptCount,
-                restoringOfflineProbeCount: probeCount
+                restoringOfflineProbeCount: probeCount,
+                nowPlayingURL: currentNowPlayingURL
             )
         }
     }
@@ -2117,7 +2151,8 @@ final class PlayerController: NSObject, ObservableObject {
                 source: retrySource,
                 channelID: retryChannelID,
                 medium: self.currentMedium,
-                restoringOfflineProbeCount: probe
+                restoringOfflineProbeCount: probe,
+                nowPlayingURL: currentNowPlayingURL
             )
         }
     }
@@ -2134,28 +2169,23 @@ final class PlayerController: NSObject, ObservableObject {
 }
 
 private final class MetadataCollector: NSObject, AVPlayerItemMetadataOutputPushDelegate {
-    private let onTitle: (String?) -> Void
+    private let onMetadata: @MainActor (String?, NowPlaying?) -> Void
 
-    init(onTitle: @escaping (String?) -> Void) {
-        self.onTitle = onTitle
+    init(onMetadata: @escaping @MainActor (String?, NowPlaying?) -> Void) {
+        self.onMetadata = onMetadata
     }
 
     func metadataOutput(_ output: AVPlayerItemMetadataOutput, didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup], from playerItemTrack: AVPlayerItemTrack?) {
-        let items = groups
-            .flatMap(\.items)
+        let allItems = groups.flatMap(\.items)
+        let items = allItems
             .filter { item in
                 item.commonKey?.rawValue == "title" ||
                 item.identifier?.rawValue.localizedCaseInsensitiveContains("title") == true
             }
 
-        guard let firstItem = items.first else { return }
-
-        Task {
-            let title = try? await firstItem.load(.stringValue)
-            await MainActor.run {
-                self.onTitle(title)
-            }
-        }
+        let title = items.first?.stringValue
+        let parsed = NowPlayingParser.parse(allItems)
+        Task { @MainActor in self.onMetadata(title, parsed) }
     }
 }
 

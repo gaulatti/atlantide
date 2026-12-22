@@ -54,6 +54,37 @@ struct CelestiChannel: Decodable, Identifiable, Equatable {
     let streamUrl: String
     let groupTitle: String?
     let medium: CelestiChannelMedium
+    let nowPlayingUrl: URL?
+
+    enum CodingKeys: String, CodingKey {
+        case id, tvgName, tvgLogo, streamUrl, groupTitle, medium, nowPlayingUrl
+    }
+
+    init(id: String, tvgName: String, tvgLogo: String?, streamUrl: String, groupTitle: String?, medium: CelestiChannelMedium, nowPlayingUrl: URL? = nil) {
+        self.id = id
+        self.tvgName = tvgName
+        self.tvgLogo = tvgLogo
+        self.streamUrl = streamUrl
+        self.groupTitle = groupTitle
+        self.medium = medium
+        self.nowPlayingUrl = nowPlayingUrl
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        tvgName = try container.decode(String.self, forKey: .tvgName)
+        tvgLogo = try container.decodeIfPresent(String.self, forKey: .tvgLogo)
+        streamUrl = try container.decode(String.self, forKey: .streamUrl)
+        groupTitle = try container.decodeIfPresent(String.self, forKey: .groupTitle)
+        medium = try container.decode(CelestiChannelMedium.self, forKey: .medium)
+        if let raw = try? container.decode(String.self, forKey: .nowPlayingUrl),
+           let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            nowPlayingUrl = url
+        } else {
+            nowPlayingUrl = nil
+        }
+    }
 }
 
 private let channelLibraryLog = Logger(subsystem: "com.gaulatti.celesti", category: "ChannelLibrary")

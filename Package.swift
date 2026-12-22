@@ -31,6 +31,10 @@ let package = Package(
             sources: [
                 "CelestiAPIConfiguration.swift",
                 "ChannelLibrary.swift",
+                "NowPlaying.swift",
+                "NowPlayingParser.swift",
+                "NowPlayingClient.swift",
+                "NowPlayingInfoPublisher.swift",
                 "ChannelViewingHistory.swift",
                 "ChannelViewingRuntime.swift",
                 "DeviceControl.swift",
