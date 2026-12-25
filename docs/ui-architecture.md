@@ -187,7 +187,8 @@ implements the pinned contract shared with Mattone and the Android client:
   credential when there is one. Changes that came from the server (`m3u`, `stop`, `seize`, layout commands, a
   `state` event, a 409 body) are never reported. Device controls act through Mattone's own routes, so they report
   nothing either.
-- The unacknowledged report is kept in `UserDefaults` (`celesti.device-state-pending-report`) across restarts and
+- The unacknowledged report is kept in `UserDefaults` (`celesti.device-state-pending-report`), together with the
+  `m3u`-style commands that play it (channel, url, title, logo, medium, layout and slot), across restarts and
   sent again on every new connection and with backoff (1 s doubling to 60 s) until Mattone answers. 200
   acknowledges; 409 carries the server's newer state, which the TV applies; 404 or 405 (a server without the route)
   and 400 drop the report without retrying.
@@ -196,8 +197,10 @@ implements the pinned contract shared with Mattone and the Android client:
   differs, stops slots the server no longer lists, and plays the commands through the normal `m3u` path, which leaves
   a healthy stream of the same channel alone. The channel library already playing the server's channel is left as it
   is. Single with no command stops.
-- A report kept from an earlier launch is not on screen after the restart: once it is acknowledged, the command stream
-  reconnects so the `state` event starts it.
+- On a cold start with a pending report, the stored commands are played at once through the server-command path,
+  before the command stream opens and whatever its `state` event decides, and are not reported again. The commands
+  are cleared with the report: on a 200, on a 409 (the server's state is then applied), or when a newer server
+  `state` wins.
 
 ## Device controls and credential
 

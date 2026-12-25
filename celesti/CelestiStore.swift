@@ -148,11 +148,6 @@ final class CelestiAppModel: ObservableObject {
                 await self?.applyServerState(state)
             }
         }
-        self.stateReporter.onRestoredReportAcknowledged = { [weak self] in
-            // The report came from an earlier launch, so the TV is not playing it: the state event of a new connection
-            // carries the commands that start it.
-            self?.reconnectCommandStream()
-        }
         self.playerController.onDvrStateChanged = { [weak self] dvrAction in
             guard let self else { return }
             if let dvrAction {
@@ -277,14 +272,25 @@ final class CelestiAppModel: ObservableObject {
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
         TelemetryReporter.shared.setActiveChannel(channel.id)
-        reportLocalChange(channelID: channel.id)
+        reportLocalChange(channelID: channel.id, playback: .singlePlayback(of: channel))
     }
 
     /// A change the viewer made on the TV: single layout playing `channelID`, or stopped. Server-driven changes never
     /// come through here.
-    private func reportLocalChange(channelID: String?) {
+    private func reportLocalChange(channelID: String?, playback: CelestiCommand? = nil) {
         guard registrationState == .standby else { return }
-        stateReporter.recordSingle(channelID: channelID)
+        stateReporter.recordSingle(channelID: channelID, playback: playback)
+    }
+
+    /// Cold start with an unacknowledged choice of the TV's own: play it at once, before the command stream and
+    /// whatever its `state` event decides. It goes through the server-command path, so it is not reported again.
+    private func restorePendingPlayback() async {
+        let commands = stateReporter.takeRestorablePlayback()
+        guard !commands.isEmpty else { return }
+        log.log("Restoring the TV's own unacknowledged choice: \(commands.count) stream(s)")
+        for command in commands {
+            await handle(command: command)
+        }
     }
 
     func handleLiveChannelPlaybackActivity(_ activity: SabellaTVPlaybackActivity) {
@@ -476,6 +482,7 @@ final class CelestiAppModel: ObservableObject {
                         self.nickname = result.nickname
                         self.registrationState = .standby
                         self.channelViewingRuntime?.registrationBecameAvailable()
+                        await self.restorePendingPlayback()
                         await self.refreshChannelGroups()
                         log.log("Device registered! Starting command stream")
                         await self.collectCredentialSuccessor()

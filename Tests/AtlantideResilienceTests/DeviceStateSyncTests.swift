@@ -17,10 +17,12 @@ private final class MemoryCredentials: DeviceCredentialStoring, @unchecked Senda
 
 private final class MemoryReportStore: DeviceStateReportStoring, @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: DeviceStateReport?
-    init(_ report: DeviceStateReport? = nil) { stored = report }
-    func load() -> DeviceStateReport? { lock.withLock { stored } }
-    func save(_ report: DeviceStateReport) { lock.withLock { stored = report } }
+    private var stored: PendingDeviceState?
+    init(_ report: DeviceStateReport? = nil, playback: [CelestiCommand] = []) {
+        stored = report.map { PendingDeviceState(report: $0, playback: playback) }
+    }
+    func load() -> PendingDeviceState? { lock.withLock { stored } }
+    func save(_ pending: PendingDeviceState) { lock.withLock { stored = pending } }
     func clear() { lock.withLock { stored = nil } }
 }
 
@@ -323,20 +325,80 @@ private func state(_ layout: String, _ commands: [CelestiCommand]) -> DeviceServ
     #expect(store.load() == nil)
 }
 
-@Test @MainActor func aReportFromAnEarlierLaunchAsksForTheStateAgainOnceAcknowledged() async {
-    let store = MemoryReportStore(.single(channelID: "c1", at: instant("2026-12-25T00:00:11.000Z")))
-    let sut = reporter(FakeStateServer([reply(200)]), store: store)
-    var reconnects = 0
-    sut.onRestoredReportAcknowledged = { reconnects += 1 }
-    await sut.sendPending()
-    #expect(reconnects == 1)
+private let libraryChannel = CelestiChannel(
+    id: "c1", tvgName: "Uno", tvgLogo: "https://example.test/uno.png", streamUrl: "https://example.test/uno.m3u8",
+    groupTitle: nil, medium: .television, nowPlayingUrl: URL(string: "https://example.test/uno.json")
+)
 
-    // A change made in this launch is already on screen: no reconnect.
-    let fresh = reporter(FakeStateServer([reply(200)]))
-    fresh.onRestoredReportAcknowledged = { reconnects += 1 }
-    fresh.recordSingle(channelID: "c2")
-    await fresh.sendPending()
-    #expect(reconnects == 1)
+@Test func aLibraryChoiceIsKeptAsTheM3UCommandMattoneWouldSend() {
+    let command = CelestiCommand.singlePlayback(of: libraryChannel)
+    #expect(command == CelestiCommand(
+        type: "m3u", url: "https://example.test/uno.m3u8", title: "Uno", name: "Uno", logo: "https://example.test/uno.png",
+        layoutMode: "single", channelId: "c1", medium: .television, nowPlayingUrl: "https://example.test/uno.json"
+    ))
+}
+
+@Test @MainActor func aLocalChoiceIsPersistedWithTheCommandThatPlaysIt() {
+    let store = MemoryReportStore()
+    let sut = reporter(FakeStateServer([nil]), store: store, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
+    sut.recordSingle(channelID: "c1", playback: .singlePlayback(of: libraryChannel))
+    #expect(store.load()?.report.activeChannelId == "c1")
+    #expect(store.load()?.playback == [.singlePlayback(of: libraryChannel)])
+    // Playback made in this launch is already on screen: nothing to restore.
+    #expect(sut.takeRestorablePlayback().isEmpty)
+    // Stopping keeps no command.
+    sut.recordSingle(channelID: nil)
+    #expect(store.load()?.playback == [])
+}
+
+@Test @MainActor func aColdStartRestoresTheTVsOwnChoiceOnceWithoutReportingIt() async {
+    let report = DeviceStateReport.single(channelID: "c1", at: instant("2026-12-25T00:00:11.000Z"))
+    let store = MemoryReportStore(report, playback: [.singlePlayback(of: libraryChannel)])
+    let server = FakeStateServer([nil])
+    let sut = reporter(server, store: store, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
+    #expect(sut.takeRestorablePlayback() == [.singlePlayback(of: libraryChannel)])
+    // Handed out once: a later restart_app re-registration does not play it again.
+    #expect(sut.takeRestorablePlayback().isEmpty)
+    // Restoring records nothing new: the stored report is the same one, still pending.
+    #expect(sut.pending == report)
+    #expect(store.load()?.report == report)
+    #expect(await server.requests.isEmpty)
+}
+
+@Test @MainActor func theStoredCommandsAreClearedOnA200() async {
+    let store = MemoryReportStore(.single(channelID: "c1", at: instant("2026-12-25T00:00:11.000Z")), playback: [.singlePlayback(of: libraryChannel)])
+    let sut = reporter(FakeStateServer([reply(200)]), store: store)
+    await sut.sendPending()
+    #expect(store.load() == nil)
+    #expect(sut.takeRestorablePlayback().isEmpty)
+}
+
+@Test @MainActor func theStoredCommandsAreClearedOnA409AndTheServerStateApplied() async {
+    let store = MemoryReportStore(.single(channelID: "c1", at: instant("2026-12-25T00:00:11.000Z")), playback: [.singlePlayback(of: libraryChannel)])
+    let sut = reporter(FakeStateServer([reply(409, serverStateBody)]), store: store)
+    var applied: DeviceServerState?
+    sut.onApplyServerState = { applied = $0 }
+    await sut.sendPending()
+    #expect(applied?.activeChannelId == "server-channel")
+    #expect(store.load() == nil)
+    #expect(sut.takeRestorablePlayback().isEmpty)
+}
+
+@Test @MainActor func theStoredCommandsAreClearedWhenANewerServerStateWins() {
+    let store = MemoryReportStore(.single(channelID: "c1", at: instant("2026-12-25T00:00:05.000Z")), playback: [.singlePlayback(of: libraryChannel)])
+    let sut = reporter(FakeStateServer([reply(200)]), store: store)
+    let state = try! JSONDecoder().decode(DeviceServerState.self, from: Data(serverStateBody.utf8))
+    #expect(sut.shouldApply(state))
+    #expect(store.load() == nil)
+    #expect(sut.takeRestorablePlayback().isEmpty)
+}
+
+@Test @MainActor func anOlderServerStateKeepsTheStoredCommands() {
+    let store = MemoryReportStore(.single(channelID: "c1", at: instant("2026-12-25T00:00:11.000Z")), playback: [.singlePlayback(of: libraryChannel)])
+    let sut = reporter(FakeStateServer([nil]), store: store, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
+    let state = try! JSONDecoder().decode(DeviceServerState.self, from: Data(serverStateBody.utf8))
+    #expect(sut.shouldApply(state) == false)
+    #expect(store.load()?.playback == [.singlePlayback(of: libraryChannel)])
 }
 
 // MARK: persistence
@@ -351,10 +413,14 @@ private func state(_ layout: String, _ commands: [CelestiCommand]) -> DeviceServ
         activeQuadrants: [.init(quadrant: 5, channelId: "e5")],
         changedAt: instant("2026-12-25T00:00:11.250Z")
     )
-    UserDefaultsDeviceStateReportStore(defaults: defaults).save(report)
-    // A new store over the same defaults is the next launch.
+    let playback = [CelestiCommand(
+        type: "m3u", url: "https://example.test/e5.m3u8", title: "E5", name: "E5", logo: "https://example.test/e5.png",
+        quadrant: 5, layoutMode: "emergency", channelId: "e5", medium: .radio
+    )]
+    UserDefaultsDeviceStateReportStore(defaults: defaults).save(PendingDeviceState(report: report, playback: playback))
+    // A new store over the same defaults is the next launch: the report and the commands that play it come back.
     let relaunched = UserDefaultsDeviceStateReportStore(defaults: defaults)
-    #expect(relaunched.load() == report)
+    #expect(relaunched.load() == PendingDeviceState(report: report, playback: playback))
     relaunched.clear()
     #expect(UserDefaultsDeviceStateReportStore(defaults: defaults).load() == nil)
 
@@ -378,7 +444,7 @@ private func state(_ layout: String, _ commands: [CelestiCommand]) -> DeviceServ
     #expect(sut.pending == first)
     sut.recordSingle(channelID: "c2")
     #expect(sut.pending?.activeChannelId == "c2")
-    #expect(store.load()?.activeChannelId == "c2")
+    #expect(store.load()?.report.activeChannelId == "c2")
 }
 
 private actor DelayRecorder {

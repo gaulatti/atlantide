@@ -4,7 +4,7 @@ import OSLog
 nonisolated private let stateSyncLog = Logger(subsystem: "com.gaulatti.celesti", category: "DeviceStateSync")
 
 /// One command from Mattone's command stream (`GET /sse/events`).
-nonisolated struct CelestiCommand: Decodable, Equatable, Sendable {
+nonisolated struct CelestiCommand: Codable, Equatable, Sendable {
     let type: String
     let videoId: String?
     let url: String?
@@ -54,6 +54,22 @@ nonisolated struct CelestiCommand: Decodable, Equatable, Sendable {
         self.medium = medium
         self.mode = mode
         self.nowPlayingUrl = nowPlayingUrl
+    }
+
+    /// The single-layout `m3u` command that plays `channel` as Mattone would send it, so a choice made in the channel
+    /// library can be played again after an app restart.
+    static func singlePlayback(of channel: CelestiChannel) -> CelestiCommand {
+        CelestiCommand(
+            type: "m3u",
+            url: channel.streamUrl,
+            title: channel.tvgName,
+            name: channel.tvgName,
+            logo: channel.tvgLogo,
+            layoutMode: "single",
+            channelId: channel.id,
+            medium: channel.medium,
+            nowPlayingUrl: channel.nowPlayingUrl?.absoluteString
+        )
     }
 }
 
@@ -311,13 +327,25 @@ private nonisolated func isSingleLayout(_ value: String?) -> Bool {
 
 // MARK: - Persistence
 
+/// The unacknowledged report with the commands that play it on the TV: `m3u` payloads (channel, url, title, logo,
+/// medium, layout and slot), one per slot. Both are kept and cleared together.
+nonisolated struct PendingDeviceState: Codable, Equatable, Sendable {
+    let report: DeviceStateReport
+    let playback: [CelestiCommand]
+
+    init(report: DeviceStateReport, playback: [CelestiCommand] = []) {
+        self.report = report
+        self.playback = playback
+    }
+}
+
 nonisolated protocol DeviceStateReportStoring: Sendable {
-    func load() -> DeviceStateReport?
-    func save(_ report: DeviceStateReport)
+    func load() -> PendingDeviceState?
+    func save(_ pending: PendingDeviceState)
     func clear()
 }
 
-/// The unacknowledged report survives an app restart.
+/// The unacknowledged report and its playback survive an app restart.
 nonisolated struct UserDefaultsDeviceStateReportStore: DeviceStateReportStoring, @unchecked Sendable {
     let defaults: UserDefaults
     let key: String
@@ -327,17 +355,17 @@ nonisolated struct UserDefaultsDeviceStateReportStore: DeviceStateReportStoring,
         self.key = key
     }
 
-    func load() -> DeviceStateReport? {
+    func load() -> PendingDeviceState? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        guard let report = try? JSONDecoder().decode(DeviceStateReport.self, from: data) else {
+        guard let pending = try? JSONDecoder().decode(PendingDeviceState.self, from: data) else {
             defaults.removeObject(forKey: key)
             return nil
         }
-        return report
+        return pending
     }
 
-    func save(_ report: DeviceStateReport) {
-        guard let data = try? report.body() else { return }
+    func save(_ pending: PendingDeviceState) {
+        guard let data = try? JSONEncoder().encode(pending) else { return }
         defaults.set(data, forKey: key)
     }
 
@@ -422,8 +450,6 @@ nonisolated enum DeviceStateReportRetryPolicy {
 final class DeviceStateReporter {
     /// The server's state, to apply: a 409 answer, or a state event that is newer than the pending report.
     var onApplyServerState: ((DeviceServerState) -> Void)?
-    /// A report kept from an earlier launch was acknowledged: the TV is not playing it, so it asks for the state again.
-    var onRestoredReportAcknowledged: (() -> Void)?
 
     private let deviceCode: String
     private let credentials: any DeviceCredentialStoring
@@ -431,9 +457,12 @@ final class DeviceStateReporter {
     private let api: DeviceStateAPI
     private let sleep: @Sendable (TimeInterval) async -> Void
     private let now: () -> Date
-    private(set) var pending: DeviceStateReport?
-    private var pendingFromEarlierLaunch: Bool
+    private var stored: PendingDeviceState?
+    /// The playback of a report kept from an earlier launch, handed out once.
+    private var restorable: [CelestiCommand]
     private var sendTask: Task<Void, Never>?
+
+    var pending: DeviceStateReport? { stored?.report }
 
     init(
         deviceCode: String,
@@ -449,21 +478,32 @@ final class DeviceStateReporter {
         self.api = api
         self.now = now
         self.sleep = sleep
-        self.pending = store.load()
-        self.pendingFromEarlierLaunch = pending != nil
+        self.stored = store.load()
+        self.restorable = stored?.playback ?? []
     }
 
     /// The viewer changed what plays on the TV itself. Never called for a change that came from the server.
-    func recordSingle(channelID: String?) {
-        record(.single(channelID: channelID, at: now()))
+    /// `playback` is the command that plays it, kept so an app restart can play it again (nil when stopped).
+    func recordSingle(channelID: String?, playback: CelestiCommand? = nil) {
+        record(.single(channelID: channelID, at: now()), playback: playback.map { [$0] } ?? [])
     }
 
-    func record(_ report: DeviceStateReport) {
+    func record(_ report: DeviceStateReport, playback: [CelestiCommand] = []) {
+        restorable = []
         if let pending, pending.describesSamePlayback(as: report) { return }
-        pending = report
-        pendingFromEarlierLaunch = false
-        store.save(report)
+        let next = PendingDeviceState(report: report, playback: playback)
+        stored = next
+        store.save(next)
         restartSending()
+    }
+
+    /// On a cold start: the commands that play the TV's own unacknowledged choice, to play at once, before and
+    /// independent of the server's `state` decision. Returned once; empty when there is nothing to restore. Playing
+    /// them is not a new change, so it is not reported.
+    func takeRestorablePlayback() -> [CelestiCommand] {
+        defer { restorable = [] }
+        guard stored != nil else { return [] }
+        return restorable
     }
 
     /// After the command stream (re)connects: try the pending report again at once.
@@ -502,10 +542,8 @@ final class DeviceStateReporter {
             }
             switch outcome {
             case .acknowledged:
-                let restored = pendingFromEarlierLaunch
                 clearPending()
                 stateSyncLog.log("The TV's own change was acknowledged")
-                if restored { onRestoredReportAcknowledged?() }
                 return
             case .serverNewer(let state):
                 stateSyncLog.log("The server's state is newer than the TV's change; applying it")
@@ -536,8 +574,8 @@ final class DeviceStateReporter {
     }
 
     private func clearPending() {
-        pending = nil
-        pendingFromEarlierLaunch = false
+        stored = nil
+        restorable = []
         store.clear()
     }
 }
