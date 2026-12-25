@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/gaulatti/sabella.git",
       "state" : {
-        "revision" : "75b61beacce590c49a9477091f45ce7776b477bb",
-        "version" : "0.2.3"
+        "revision" : "48ed2e8063c03278bad98ce73beb3d7ae5d00ad4",
+        "version" : "0.2.4"
       }
     }
   ],

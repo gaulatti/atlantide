@@ -4,8 +4,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 project="$root/celesti.xcodeproj/project.pbxproj"
 resolved="$root/celesti.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-expected_sabella_version="0.2.3"
-expected_sabella_revision="75b61beacce590c49a9477091f45ce7776b477bb"
+expected_sabella_version="0.2.4"
+expected_sabella_revision="48ed2e8063c03278bad98ce73beb3d7ae5d00ad4"
 
 if grep -Eq 'XCLocalSwiftPackageReference|relativePath = .*sabella' "$project"; then
   echo "Atlantide must not depend on a local Sabella checkout" >&2

@@ -5,7 +5,7 @@ operational controllers for remote single-stream, quad, and emergency modes. It
 does not own a parallel visual or remote-interaction system. Sabella owns both
 presentation and decoder selection for authenticated live-channel playback.
 
-to exact release `0.2.3` (revision `75b61beacce590c49a9477091f45ce7776b477bb`). No sibling checkout
+to exact release `0.2.4` (revision `48ed2e8063c03278bad98ce73beb3d7ae5d00ad4`). No sibling checkout
 to exact revision `c99caedee5d97a17f5c4a745a9ae3741320315dc`. No sibling checkout
 or moving branch participates in clean, CI, or internal builds. This includes
 typography, palette, brand assets, ambient and panel surfaces, registration and
