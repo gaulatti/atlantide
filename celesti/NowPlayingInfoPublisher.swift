@@ -29,9 +29,10 @@ final class NowPlayingInfoPublisher {
     private let sink: any NowPlayingInfoSink
     private let artworkLoader: any NowPlayingArtworkLoader
     private var artworkCache: [URL: Data] = [:]
-    init(sink: any NowPlayingInfoSink = MPNowPlayingInfoSink(), artworkLoader: any NowPlayingArtworkLoader = URLSessionNowPlayingArtworkLoader()) {
-        self.sink = sink
-        self.artworkLoader = artworkLoader
+    /// The defaults are made inside the initializer: a default argument is evaluated outside the main actor.
+    init(sink: (any NowPlayingInfoSink)? = nil, artworkLoader: (any NowPlayingArtworkLoader)? = nil) {
+        self.sink = sink ?? MPNowPlayingInfoSink()
+        self.artworkLoader = artworkLoader ?? URLSessionNowPlayingArtworkLoader()
     }
 
     func publish(_ value: NowPlaying?) async {

@@ -1352,7 +1352,7 @@ final class PlayerController: NSObject, ObservableObject {
                 var merged = self.currentPresentation?.nowPlaying
                 if let url = self.currentNowPlayingURL {
                     do {
-                        let document = try await NowPlayingClient().fetch(nowPlayingUrl: url)?.nowPlaying
+                        let document = try await NowPlayingClient().fetch(nowPlayingUrl: url)
                         merged = NowPlaying.merging(stream: merged, document: document) ?? merged
                     }
                     catch { /* Stream metadata remains available when the optional document is unavailable. */ }
