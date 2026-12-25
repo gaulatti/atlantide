@@ -142,6 +142,59 @@ private func channelPage(ids: [String], total: Int, page: Int, limit: Int) -> St
     """
 }
 
+private func openGroup(
+    lastPlayed: String?,
+    _ responses: [ScriptedChannelLibraryClient.Response]
+) async throws -> (opening: CelestiGroupOpening?, requests: Int) {
+    let client = ScriptedChannelLibraryClient(responses: responses)
+    let service = ChannelLibraryService(
+        endpoint: URL(string: "http://localhost:3000/channel-groups/for-device")!,
+        client: client
+    )
+    let summary = CelestiChannelGroupSummary(id: "news", name: "News", channelCount: 5, kind: .collection)
+    let opening = try await service.opening(deviceID: "TV", group: summary, lastPlayedID: lastPlayed, limit: 2)
+    return (opening, await client.requests.count)
+}
+
+@Test func aGroupReopensOnTheLastChannelPlayed() async throws {
+    let page1 = ScriptedChannelLibraryClient.Response.json(channelPage(ids: ["a", "b"], total: 5, page: 1, limit: 2))
+    let page2 = ScriptedChannelLibraryClient.Response.json(channelPage(ids: ["c", "d"], total: 5, page: 2, limit: 2))
+
+    let onFirstPage = try await openGroup(lastPlayed: "b", [page1])
+    #expect(onFirstPage.opening?.channel.id == "b")
+    #expect(onFirstPage.requests == 1)
+
+    let onLaterPage = try await openGroup(lastPlayed: "d", [page1, page2])
+    #expect(onLaterPage.opening?.channel.id == "d")
+    #expect(onLaterPage.opening?.page == 2)
+    #expect(onLaterPage.opening?.group.channels.map(\.id) == ["a", "b", "c", "d"])
+}
+
+@Test func aGroupWithoutTheLastChannelOpensOnItsFirst() async throws {
+    let page1 = ScriptedChannelLibraryClient.Response.json(channelPage(ids: ["a", "b"], total: 3, page: 1, limit: 2))
+    let page2 = ScriptedChannelLibraryClient.Response.json(channelPage(ids: ["c"], total: 3, page: 2, limit: 2))
+
+    for result in [
+        try await openGroup(lastPlayed: "elsewhere", [page1, page2]),
+        try await openGroup(lastPlayed: nil, [page1]),
+        try await openGroup(lastPlayed: "c", [page1, .json("{}", status: 500)]),
+    ] {
+        #expect(result.opening?.channel.id == "a")
+        #expect(result.opening?.page == 1)
+        #expect(result.opening?.group.channels.count == 2)
+    }
+
+    let empty = try await openGroup(
+        lastPlayed: "a", [.json(channelPage(ids: [], total: 0, page: 1, limit: 2))])
+    #expect(empty.opening == nil)
+}
+
+@Test func theLastPlayedChannelSurvivesARelaunch() throws {
+    let defaults = try #require(UserDefaults(suiteName: "ChannelLibraryTests-\(UUID().uuidString)"))
+    LastPlayedChannelStore(defaults: defaults).save("sky")
+    #expect(LastPlayedChannelStore(defaults: defaults).load() == "sky")
+}
+
 private actor ScriptedChannelLibraryClient: ChannelLibraryHTTPClient {
     enum Response: Sendable {
         case json(String, status: Int = 200)

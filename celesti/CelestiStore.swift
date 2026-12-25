@@ -98,6 +98,7 @@ final class CelestiAppModel: ObservableObject {
     private let registrationService = RegistrationService()
     private let channelLibraryService = ChannelLibraryService()
     private let lastChannelGroupStore = LastChannelGroupStore()
+    private let lastPlayedChannelStore = LastPlayedChannelStore()
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     /// Reports the viewer's own changes to Mattone, so a reconnect does not put back what the server ordered last.
@@ -250,19 +251,18 @@ final class CelestiAppModel: ObservableObject {
         channelGroupsLoading = true
         channelGroupsError = nil
         do {
-            let group = try await channelLibraryService.channels(
+            guard let opening = try await channelLibraryService.opening(
                 deviceID: deviceId,
                 group: summary,
-                page: 1
-            )
-            guard let first = group.channels.first else { throw URLError(.zeroByteResource) }
+                lastPlayedID: lastPlayedChannelStore.load()
+            ) else { throw URLError(.zeroByteResource) }
             playerController.stop()
             activeChannelGroupSummary = summary
-            activeChannelGroupPage = 1
-            activeChannelGroup = group
+            activeChannelGroupPage = opening.page
+            activeChannelGroup = opening.group
             lastChannelGroupStore.save(summary)
             channelGuideVisible = true
-            selectLiveChannel(first)
+            selectLiveChannel(opening.channel)
         } catch {
             channelGroupsError = error.localizedDescription
         }
@@ -273,6 +273,7 @@ final class CelestiAppModel: ObservableObject {
         liveChannelPlaybackState = .starting
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
+        lastPlayedChannelStore.save(channel.id)
         TelemetryReporter.shared.setActiveChannel(channel.id)
         reportLocalChange(channelID: channel.id, playback: .singlePlayback(of: channel))
     }
@@ -319,6 +320,7 @@ final class CelestiAppModel: ObservableObject {
         activeChannelGroupSummary = summary
         activeChannelGroupPage = 1
         selectedChannelID = channel.id
+        lastPlayedChannelStore.save(channel.id)
         channelGuideVisible = false
         activeChannelGroup = group.presenting(channel)
         updateLiveChannelIdleTimer()
