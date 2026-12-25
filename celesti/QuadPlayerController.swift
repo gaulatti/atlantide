@@ -1133,6 +1133,11 @@ final class QuadPlayerController: ObservableObject {
         applyVolumes()
     }
 
+    /// The quadrants with a stream, in order.
+    var occupiedQuadrants: [Int] {
+        players.filter { $0.value.isActive }.map(\.key.rawValue).sorted()
+    }
+
     func stop(quadrant: Quadrant) {
         players[quadrant]?.stop()
         checkActive()

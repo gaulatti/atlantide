@@ -39,6 +39,7 @@ let package = Package(
                 "ChannelViewingRuntime.swift",
                 "DeviceControl.swift",
                 "DeviceCredential.swift",
+                "DeviceStateSync.swift",
                 "PlaybackResiliencePolicy.swift",
                 "StopCommandPolicy.swift",
                 "StreamStallWatchdog.swift",

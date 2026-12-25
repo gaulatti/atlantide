@@ -174,6 +174,34 @@ and event metadata is limited to Mattone's typed keys, converted by `TelemetryPr
 event outside the DTO is rejected as a whole with HTTP 400, which had left Mattone with no playback
 telemetry from tvOS.
 
+## Device-state talkback
+
+Without it, every reconnect (a Mattone restart, an app restart) put the TV back on what the server ordered last: a
+channel the viewer picked on the TV itself never reached Mattone. `DeviceStateSync.swift` (in the tested package)
+implements the pinned contract shared with Mattone and the Android client:
+
+- The command stream opens with `state_sync=1`. A server that knows it sends one `state` event after `connected`
+  instead of the `m3u` replay; an older server ignores the query and replays as before, which is handled as before.
+- Each change made on the TV (a channel picked in the channel library, leaving the library, leaving playback with
+  Menu/Back from single, quad or emergency) is sent as `PUT /devices/me/state` with `X-Device-ID` and the device
+  credential when there is one. Changes that came from the server (`m3u`, `stop`, `seize`, layout commands, a
+  `state` event, a 409 body) are never reported. Device controls act through Mattone's own routes, so they report
+  nothing either.
+- The unacknowledged report is kept in `UserDefaults` (`celesti.device-state-pending-report`), together with the
+  `m3u`-style commands that play it (channel, url, title, logo, medium, layout and slot), across restarts and
+  sent again on every new connection and with backoff (1 s doubling to 60 s) until Mattone answers. 200
+  acknowledges; 409 carries the server's newer state, which the TV applies; 404 or 405 (a server without the route)
+  and 400 drop the report without retrying.
+- On a `state` event the TV keeps an unacknowledged change newer than `stateUpdatedAt` (or any, when it is null) and
+  reports it again; otherwise it drops the change and applies the server's state: it switches layout when that
+  differs, stops slots the server no longer lists, and plays the commands through the normal `m3u` path, which leaves
+  a healthy stream of the same channel alone. The channel library already playing the server's channel is left as it
+  is. Single with no command stops.
+- On a cold start with a pending report, the stored commands are played at once through the server-command path,
+  before the command stream opens and whatever its `state` event decides, and are not reported again. The commands
+  are cleared with the report: on a 200, on a 409 (the server's state is then applied), or when a newer server
+  `state` wins.
+
 ## Device controls and credential
 
 `DeviceCredential.swift` (pairing, keychain, rotation, the command stream's request) and `DeviceControl.swift` (state,

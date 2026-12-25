@@ -41,7 +41,7 @@ struct CelestiChannelGroup: Identifiable, Equatable {
     }
 }
 
-enum CelestiChannelMedium: String, Decodable, Equatable {
+enum CelestiChannelMedium: String, Codable, Equatable {
     case television
     case radio
     case automatic

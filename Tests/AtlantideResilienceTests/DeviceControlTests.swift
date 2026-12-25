@@ -222,7 +222,7 @@ private final class Writes: @unchecked Sendable {
     let endpoint = base.appendingPathComponent("sse/events")
     let legacy = CommandStreamAuthorization.request(endpoint: endpoint, deviceCode: "TV", store: MemoryStore())
     #expect(bearer(legacy) == nil)
-    #expect(legacy.url?.query == "device_code=TV")
+    #expect(legacy.url?.query == "device_code=TV&state_sync=1")
     #expect(legacy.value(forHTTPHeaderField: "X-Device-ID") == "TV")
 
     let paired = CommandStreamAuthorization.request(endpoint: endpoint, deviceCode: "TV", store: MemoryStore(credential))
