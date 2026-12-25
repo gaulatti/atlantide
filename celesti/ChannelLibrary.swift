@@ -1,7 +1,7 @@
 import Foundation
 import OSLog
 
-enum CelestiChannelGroupKind: String, Decodable, Equatable {
+enum CelestiChannelGroupKind: String, Codable, Equatable {
     case collection
     case source
     case smart
@@ -15,7 +15,7 @@ enum CelestiChannelGroupKind: String, Decodable, Equatable {
     }
 }
 
-struct CelestiChannelGroupSummary: Decodable, Identifiable, Equatable {
+struct CelestiChannelGroupSummary: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let channelCount: Int
@@ -38,6 +38,44 @@ struct CelestiChannelGroup: Identifiable, Equatable {
             channels: channels + newChannels,
             total: next.total
         )
+    }
+
+    /// This group as the channel guide for `channel`: unchanged when the group already lists it, otherwise with the
+    /// channel first, so a channel the server sent still opens in the player with the guide and channel up/down.
+    func presenting(_ channel: CelestiChannel) -> CelestiChannelGroup {
+        guard !channels.contains(where: { $0.id == channel.id }) else { return self }
+        return CelestiChannelGroup(id: id, name: name, channels: [channel] + channels, total: total + 1)
+    }
+}
+
+/// The channel group the viewer last opened, kept across launches so server-sent and restored playback can open in
+/// that group's guide.
+struct LastChannelGroupStore {
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = "atlantide.lastChannelGroup") {
+        self.defaults = defaults
+        self.key = key
+    }
+
+    func load() -> CelestiChannelGroupSummary? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(CelestiChannelGroupSummary.self, from: $0) }
+    }
+
+    func save(_ summary: CelestiChannelGroupSummary) {
+        if let data = try? JSONEncoder().encode(summary) { defaults.set(data, forKey: key) }
+    }
+
+    /// The group to present: the remembered one if the TV still has it, else the first group with channels.
+    static func choose(
+        remembered: CelestiChannelGroupSummary?,
+        from groups: [CelestiChannelGroupSummary]
+    ) -> CelestiChannelGroupSummary? {
+        if let remembered, let match = groups.first(where: { $0.id == remembered.id && $0.channelCount > 0 }) {
+            return match
+        }
+        return groups.first { $0.channelCount > 0 }
     }
 }
 

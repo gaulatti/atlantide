@@ -97,6 +97,7 @@ final class CelestiAppModel: ObservableObject {
 
     private let registrationService = RegistrationService()
     private let channelLibraryService = ChannelLibraryService()
+    private let lastChannelGroupStore = LastChannelGroupStore()
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
     /// Reports the viewer's own changes to Mattone, so a reconnect does not put back what the server ordered last.
@@ -259,6 +260,7 @@ final class CelestiAppModel: ObservableObject {
             activeChannelGroupSummary = summary
             activeChannelGroupPage = 1
             activeChannelGroup = group
+            lastChannelGroupStore.save(summary)
             channelGuideVisible = true
             selectLiveChannel(first)
         } catch {
@@ -291,6 +293,36 @@ final class CelestiAppModel: ObservableObject {
         for command in commands {
             await handle(command: command)
         }
+    }
+
+    /// Plays a server-sent (or restored) single-layout channel in the player with the channel guide, inside the group
+    /// the viewer last opened, so the guide and channel up/down work as after a pick on the TV. Server-driven: nothing
+    /// is reported. Returns false when there is no group to show, and the caller falls back to the bare player.
+    private func presentInChannelGuidePlayer(_ command: CelestiCommand) async -> Bool {
+        guard registrationState == .standby, let channel = command.singlePlaybackChannel else { return false }
+        if channelGroups.isEmpty { await refreshChannelGroups(showLoading: false) }
+        guard let summary = LastChannelGroupStore.choose(remembered: lastChannelGroupStore.load(), from: channelGroups)
+        else { return false }
+        let group: CelestiChannelGroup
+        do {
+            group = try await channelLibraryService.channels(deviceID: deviceId, group: summary, page: 1)
+        } catch {
+            log.error("Could not load the channel guide for server playback: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        playerController.stop()
+        quadPlayerController.stopAll()
+        emergencyPlayerController.stopAll()
+        layoutMode = .single
+        TelemetryReporter.shared.setActiveChannel(channel.id)
+        liveChannelPlaybackState = .starting
+        activeChannelGroupSummary = summary
+        activeChannelGroupPage = 1
+        selectedChannelID = channel.id
+        channelGuideVisible = false
+        activeChannelGroup = group.presenting(channel)
+        updateLiveChannelIdleTimer()
+        return true
     }
 
     func handleLiveChannelPlaybackActivity(_ activity: SabellaTVPlaybackActivity) {
@@ -643,6 +675,7 @@ final class CelestiAppModel: ObservableObject {
             log.log("Opening YouTube videoId: \(videoId, privacy: .public)")
             playerController.openYouTube(videoId: videoId)
         case "m3u", "dash":
+            if await presentInChannelGuidePlayer(command) { return }
             activeChannelGroup = nil
             activeChannelGroupSummary = nil
             activeChannelGroupPage = 0

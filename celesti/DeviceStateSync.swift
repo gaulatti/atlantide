@@ -56,6 +56,24 @@ nonisolated struct CelestiCommand: Codable, Equatable, Sendable {
         self.nowPlayingUrl = nowPlayingUrl
     }
 
+    /// The library channel a single-layout `m3u` command plays, or nil when it is not one (quad, emergency, no channel
+    /// id or no usable URL).
+    var singlePlaybackChannel: CelestiChannel? {
+        guard type == "m3u",
+              (layoutMode ?? "single") == "single",
+              let channelId, !channelId.isEmpty,
+              let url, let parsed = URL(string: url), parsed.scheme != nil else { return nil }
+        return CelestiChannel(
+            id: channelId,
+            tvgName: name ?? title ?? "Live stream",
+            tvgLogo: logo,
+            streamUrl: url,
+            groupTitle: nil,
+            medium: medium ?? .automatic,
+            nowPlayingUrl: nowPlayingUrl.flatMap(URL.init(string:))
+        )
+    }
+
     /// The single-layout `m3u` command that plays `channel` as Mattone would send it, so a choice made in the channel
     /// library can be played again after an app restart.
     static func singlePlayback(of channel: CelestiChannel) -> CelestiCommand {
