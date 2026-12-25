@@ -187,7 +187,8 @@ private struct LiveChannelGroupView: View {
                 now: channel.tvgName,
                 progress: 1,
                 backgroundPlayback: channel.medium == .radio ? .audio : channel.medium == .television ? .suspend : .automatic,
-                medium: medium
+                medium: medium,
+                logoURL: channel.tvgLogo.flatMap { $0.isEmpty ? nil : URL(string: $0) }
             )
         }
     }
