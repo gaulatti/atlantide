@@ -318,7 +318,12 @@ final class DevicePairingModel: ObservableObject {
 nonisolated enum CommandStreamAuthorization {
     static func request(endpoint: URL, deviceCode: String, store: any DeviceCredentialStoring) -> URLRequest {
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "device_code", value: deviceCode)]
+        // `state_sync=1` asks for the stored state as one `state` event instead of the m3u replay; a server that does
+        // not know it ignores it and replays as before.
+        components.queryItems = [
+            URLQueryItem(name: "device_code", value: deviceCode),
+            URLQueryItem(name: "state_sync", value: "1"),
+        ]
         var request = URLRequest(url: components.url!)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")

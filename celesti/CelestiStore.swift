@@ -11,25 +11,6 @@ import Combine
 private let log = Logger(subsystem: "com.gaulatti.celesti", category: "CelestiStore")
 private let resolverLog = Logger(subsystem: "com.gaulatti.celesti", category: "StreamResolver")
 
-struct CelestiCommand: Decodable {
-    let type: String
-    let videoId: String?
-    let url: String?
-    let title: String?
-    let name: String?
-    let logo: String?
-    let delta: Int?
-    let deviceCode: String?
-    let nickname: String?
-    let quadrant: Int?
-    let layoutMode: String?
-    let channelId: String?
-    let medium: CelestiChannelMedium?
-    // Kept for compatibility with the short-lived Atlantide command shape.
-    let mode: String?
-    let nowPlayingUrl: String?
-}
-
 struct CallsignPresentation: Equatable {
     let deviceCode: String
     let nickname: String?
@@ -118,6 +99,8 @@ final class CelestiAppModel: ObservableObject {
     private let channelLibraryService = ChannelLibraryService()
     let credentials: any DeviceCredentialStoring = KeychainDeviceCredentialStore()
     private lazy var commandStream = CommandStreamClient(credentials: credentials)
+    /// Reports the viewer's own changes to Mattone, so a reconnect does not put back what the server ordered last.
+    private let stateReporter: DeviceStateReporter
     @Published var deviceControlsPresented = false
     private var credentialUpkeep: Task<Void, Never>?
     private(set) lazy var enrollment = EnrollmentPairing(deviceCode: deviceId, store: credentials)
@@ -135,6 +118,7 @@ final class CelestiAppModel: ObservableObject {
         self.playerController = PlayerController()
         self.quadPlayerController = QuadPlayerController()
         self.emergencyPlayerController = EmergencyPlayerController()
+        self.stateReporter = DeviceStateReporter(deviceCode: self.deviceId, credentials: self.credentials)
         do {
             self.channelViewingRuntime = try ChannelViewingRuntime(deviceID: self.deviceId)
         } catch {
@@ -158,6 +142,16 @@ final class CelestiAppModel: ObservableObject {
                 ChannelViewingPlaybackEvent(source: .remoteCommand, channelID: channelID, state: state),
                 slot: slot
             )
+        }
+        self.stateReporter.onApplyServerState = { [weak self] state in
+            Task { @MainActor [weak self] in
+                await self?.applyServerState(state)
+            }
+        }
+        self.stateReporter.onRestoredReportAcknowledged = { [weak self] in
+            // The report came from an earlier launch, so the TV is not playing it: the state event of a new connection
+            // carries the commands that start it.
+            self?.reconnectCommandStream()
         }
         self.playerController.onDvrStateChanged = { [weak self] dvrAction in
             guard let self else { return }
@@ -205,7 +199,14 @@ final class CelestiAppModel: ObservableObject {
     @Published var dvrAction: DvrAction = .none
     private var dvrAutoHideTask: Task<Void, Never>?
 
+    /// The viewer left playback on the TV itself.
     func dismissPlayback() {
+        resetPlayback()
+        reportLocalChange(channelID: nil)
+    }
+
+    /// Stops everything and returns to the channel home, without reporting: also the path of the server's `seize`.
+    private func resetPlayback() {
         dvrAutoHideTask?.cancel()
         dvrAutoHideTask = nil
         dvrVisible = false
@@ -276,6 +277,14 @@ final class CelestiAppModel: ObservableObject {
         updateLiveChannelIdleTimer()
         selectedChannelID = channel.id
         TelemetryReporter.shared.setActiveChannel(channel.id)
+        reportLocalChange(channelID: channel.id)
+    }
+
+    /// A change the viewer made on the TV: single layout playing `channelID`, or stopped. Server-driven changes never
+    /// come through here.
+    private func reportLocalChange(channelID: String?) {
+        guard registrationState == .standby else { return }
+        stateReporter.recordSingle(channelID: channelID)
     }
 
     func handleLiveChannelPlaybackActivity(_ activity: SabellaTVPlaybackActivity) {
@@ -321,6 +330,7 @@ final class CelestiAppModel: ObservableObject {
         selectedChannelID = nil
         channelGuideVisible = false
         channelGuideLoadingMore = false
+        reportLocalChange(channelID: nil)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.channelViewingRuntime?.drainBeforeLibraryRefresh()
@@ -522,10 +532,84 @@ final class CelestiAppModel: ObservableObject {
 
     private func startCommandStream() {
         log.log("Connecting command stream for device \(self.deviceId, privacy: .public)")
-        commandStream.connect(deviceId: deviceId) { [weak self] command in
-            Task { @MainActor [weak self] in
-                await self?.handle(command: command)
+        commandStream.connect(
+            deviceId: deviceId,
+            onConnected: { [weak self] in
+                Task { @MainActor [weak self] in
+                    // A report that could not be delivered is tried again on every new connection.
+                    self?.stateReporter.flush()
+                }
+            },
+            onEvent: { [weak self] event in
+                Task { @MainActor [weak self] in
+                    await self?.handle(event: event)
+                }
             }
+        )
+    }
+
+    private func handle(event: CommandStreamEvent) async {
+        switch event {
+        case .command(let command):
+            await handle(command: command)
+        case .state(let state):
+            log.log("State event received: layout=\(state.layoutMode, privacy: .public) commands=\(state.commands.count)")
+            guard stateReporter.shouldApply(state) else { return }
+            await applyServerState(state)
+        }
+    }
+
+    /// Brings the TV to the server's state (contract section 2, step 2). This is a server-driven change: nothing is
+    /// reported back.
+    private func applyServerState(_ state: DeviceServerState) async {
+        let occupiedSlots: [Int] = switch layoutMode {
+        case .single: []
+        case .quad: quadPlayerController.occupiedQuadrants
+        case .emergency: emergencyPlayerController.assignedSlots
+        }
+        let local = DeviceLocalPlayback(
+            layout: telemetryLayoutMode,
+            libraryChannelID: activeChannelGroup != nil ? selectedChannelID : nil,
+            occupiedSlots: occupiedSlots
+        )
+        let plan = DeviceStateApplyPlan.make(server: state, local: local)
+        if plan.stopsEverything {
+            resetPlayback()
+            return
+        }
+        if plan.switchesLayout {
+            switchLayout(to: LayoutMode.from(plan.layout.rawValue))
+        }
+        for slot in plan.slotsToStop {
+            switch layoutMode {
+            case .quad:
+                if let quadrant = Quadrant.from(slot) { quadPlayerController.stop(quadrant: quadrant) }
+            case .emergency:
+                await emergencyPlayerController.stop(slot: slot)
+            case .single:
+                break
+            }
+        }
+        for command in plan.commandsToPlay {
+            await handle(command: command)
+        }
+    }
+
+    private func switchLayout(to newMode: LayoutMode) {
+        activeChannelGroup = nil
+        activeChannelGroupSummary = nil
+        activeChannelGroupPage = 0
+        channelGuideVisible = false
+        layoutMode = newMode
+        if newMode == .quad {
+            playerController.stop()
+            emergencyPlayerController.stopAll()
+        } else if newMode == .emergency {
+            playerController.stop()
+            quadPlayerController.stopAll()
+        } else {
+            quadPlayerController.stopAll()
+            emergencyPlayerController.stopAll()
         }
     }
 
@@ -626,7 +710,7 @@ final class CelestiAppModel: ObservableObject {
             }
         case "seize":
             log.log("Seize command received")
-            dismissPlayback()
+            resetPlayback()
         case "restart_stream":
             if let position = command.quadrant,
                (0..<8).contains(position),
@@ -659,23 +743,9 @@ final class CelestiAppModel: ObservableObject {
         case "layout":
         // Not sent by Mattone and not handled by the Android TV client (gaulatti/atlantide#31): a legacy
         // command kept for older senders. Mattone drives quad and emergency through m3u/dash with layoutMode and stop.
-            activeChannelGroup = nil
-            activeChannelGroupSummary = nil
-            activeChannelGroupPage = 0
-            channelGuideVisible = false
             let newMode = LayoutMode.from(command.mode)
             log.log("Layout command received: \(newMode.rawValue, privacy: .public)")
-            layoutMode = newMode
-            if newMode == .quad {
-                playerController.stop()
-                emergencyPlayerController.stopAll()
-            } else if newMode == .emergency {
-                playerController.stop()
-                quadPlayerController.stopAll()
-            } else {
-                quadPlayerController.stopAll()
-                emergencyPlayerController.stopAll()
-            }
+            switchLayout(to: newMode)
         case "quad":
         // Not sent by Mattone and not handled by the Android TV client (gaulatti/atlantide#31): a legacy
         // command kept for older senders. Mattone drives quad and emergency through m3u/dash with layoutMode and stop.
@@ -786,7 +856,11 @@ private final class CommandStreamClient {
         self.credentials = credentials
     }
 
-    func connect(deviceId: String, onCommand: @escaping (CelestiCommand) -> Void) {
+    func connect(
+        deviceId: String,
+        onConnected: @escaping () -> Void,
+        onEvent onCommand: @escaping (CommandStreamEvent) -> Void
+    ) {
         guard streamTask == nil else {
             sseLog.log("connect called but streamTask already exists, skipping")
             return
@@ -813,6 +887,7 @@ private final class CommandStreamClient {
                     }
 
                     sseLog.log("SSE connected successfully, status: \(httpResponse.statusCode, privacy: .public)")
+                    onConnected()
                     let connectedAt = Date()
                     lastConnectedAt = connectedAt
                     var buffer = ""
@@ -893,12 +968,14 @@ private final class CommandStreamClient {
     }
 
     @discardableResult
-    private func tryDecodeAndDispatch(_ buffer: String, onCommand: (CelestiCommand) -> Void) -> Bool {
+    private func tryDecodeAndDispatch(_ buffer: String, onCommand: (CommandStreamEvent) -> Void) -> Bool {
         let data = Data(buffer.utf8)
         sseLog.debug("SSE parsing buffer: \(buffer, privacy: .public)")
-        if let command = try? JSONDecoder().decode(CelestiCommand.self, from: data) {
-            sseLog.log("SSE decoded command: type=\(command.type, privacy: .public)")
-            onCommand(command)
+        if let event = CommandStreamEvent.decode(data) {
+            if case .command(let command) = event {
+                sseLog.log("SSE decoded command: type=\(command.type, privacy: .public)")
+            }
+            onCommand(event)
             return true
         } else {
             sseLog.log("SSE buffer is not a CelestiCommand, skipping: \(buffer, privacy: .public)")
