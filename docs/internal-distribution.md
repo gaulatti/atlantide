@@ -8,8 +8,8 @@ reviewed source SHA and the production Mattone API.
 ## Immutable inputs
 
 The Xcode project resolves Sabella from
-`https://github.com/gaulatti/sabella.git` at exact release `0.2.3`, revision
-`75b61beacce590c49a9477091f45ce7776b477bb`. The committed
+`https://github.com/gaulatti/sabella.git` at exact release `0.2.4`, revision
+`48ed2e8063c03278bad98ce73beb3d7ae5d00ad4`. The committed
 `Package.resolved` locks Sabella and its transitive media dependencies.
 Machine-specific `workspace-state.json` files are ignored and must never be
 committed. `scripts/verify-source-contract.sh` fails if the project returns to
